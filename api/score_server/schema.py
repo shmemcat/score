@@ -6,29 +6,32 @@ from sqlalchemy import inspect
 from .models import SchemaVersion, db
 from .time_utils import utcnow
 
-SCHEMA_VERSION = 1
+SCHEMA_REVISION = "score_001"
 
 
-def current_version():
+def current_version() -> str | None:
     inspector = inspect(db.engine)
     if not inspector.has_table(SchemaVersion.__tablename__):
-        return 0
-    row = db.session.query(SchemaVersion).order_by(SchemaVersion.version.desc()).first()
-    return row.version if row else 0
+        return None
+    row = (
+        db.session.query(SchemaVersion)
+        .order_by(SchemaVersion.applied_at.desc(), SchemaVersion.version_num.desc())
+        .first()
+    )
+    return row.version_num if row else None
 
 
-def schema_ready():
-    return current_version() >= SCHEMA_VERSION
+def schema_ready() -> bool:
+    return current_version() == SCHEMA_REVISION
 
 
-def upgrade():
+def upgrade() -> str:
     db.create_all()
-    if current_version() < SCHEMA_VERSION:
-        row = db.session.get(SchemaVersion, SCHEMA_VERSION)
-        if row is None:
-            db.session.add(SchemaVersion(version=SCHEMA_VERSION, applied_at=utcnow()))
+    if current_version() != SCHEMA_REVISION:
+        SchemaVersion.query.delete()
+        db.session.add(SchemaVersion(version_num=SCHEMA_REVISION, applied_at=utcnow()))
         db.session.commit()
-    return SCHEMA_VERSION
+    return SCHEMA_REVISION
 
 
 upgrade_schema = upgrade
@@ -44,13 +47,16 @@ def main(argv=None):
     with app.app_context():
         if args.command == "upgrade":
             version = upgrade()
-            print(f"score schema upgraded to version {version}")
+            print(f"score schema upgraded to {version}")
             return 0
         version = current_version()
-        if version >= SCHEMA_VERSION:
-            print(f"score schema ready (version {version})")
+        if version == SCHEMA_REVISION:
+            print(f"score schema ready ({version})")
             return 0
-        print(f"score schema not ready (current={version}, expected={SCHEMA_VERSION})", file=sys.stderr)
+        print(
+            f"score schema not ready (current={version}, expected={SCHEMA_REVISION})",
+            file=sys.stderr,
+        )
         return 1
 
 

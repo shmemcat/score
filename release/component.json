@@ -1,0 +1,7 @@
+{
+  "component": "score-game",
+  "image": "ghcr.io/shmemcat/score-game-api",
+  "tagPrefix": "game-v",
+  "schemaRevision": "score_001",
+  "package": "score_server"
+}

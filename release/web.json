@@ -1,0 +1,7 @@
+{
+  "component": "score-web",
+  "image": "ghcr.io/shmemcat/score-web",
+  "tagPrefix": "web-v",
+  "schemaRevision": null,
+  "package": null
+}

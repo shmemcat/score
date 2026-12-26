@@ -72,5 +72,5 @@ class DeletedAccount(db.Model):
 class SchemaVersion(db.Model):
     __tablename__ = "score_schema_version"
 
-    version = db.Column(Integer, primary_key=True)
+    version_num = db.Column(String(64), primary_key=True)
     applied_at = db.Column(DateTime, nullable=False, default=utcnow)

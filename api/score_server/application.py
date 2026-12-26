@@ -96,7 +96,9 @@ def _allowed_origin(app: Flask) -> bool:
 def create_app(config=None, *, accounts=None):
     app = Flask("score_server")
     app.config.from_mapping(
-        SQLALCHEMY_DATABASE_URI=os.environ.get("DATABASE_URL") or _default_sqlite_uri(),
+        SQLALCHEMY_DATABASE_URI=os.environ.get("SCORE_DATABASE_URL")
+        or os.environ.get("DATABASE_URL")
+        or _default_sqlite_uri(),
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         MAX_CONTENT_LENGTH=64 * 1024,
         TRUSTED_PROXY_HOPS=int(os.environ.get("TRUSTED_PROXY_HOPS", "0")),
@@ -111,7 +113,11 @@ def create_app(config=None, *, accounts=None):
         CARDS_SERVICE_ID=os.environ.get("CARDS_SERVICE_ID", "score-game"),
         CARDS_SERVICE_TOKEN=os.environ.get("CARDS_SERVICE_TOKEN", ""),
         CARDS_ACCOUNTS_TOKEN=os.environ.get("CARDS_ACCOUNTS_TOKEN", ""),
-        GAME_ACCOUNT_TOKENS=json.loads(os.environ.get("GAME_ACCOUNT_TOKENS", "{}")),
+        GAME_ACCOUNT_TOKENS=json.loads(
+            os.environ.get("CARDS_GAME_ACCOUNT_TOKENS")
+            or os.environ.get("GAME_ACCOUNT_TOKENS")
+            or "{}"
+        ),
         REQUIRE_ACCOUNTS=_bool_env("SCORE_REQUIRE_ACCOUNTS", False),
         AUTO_CREATE_SCHEMA=_bool_env("SCORE_AUTO_CREATE_SCHEMA", True),
         COMPONENT_VERSION=os.environ.get("SCORE_SERVER_VERSION", "development"),

@@ -6,6 +6,7 @@ RUN npm ci --no-audit --no-fund
 COPY web ./web
 RUN npm run build
 FROM nginx:alpine
+ENV CARDS_DNS_RESOLVER=127.0.0.11
 COPY web/nginx.conf /etc/nginx/templates/default.conf.template
 COPY --from=build /app/web/dist /usr/share/nginx/html
 EXPOSE 80
