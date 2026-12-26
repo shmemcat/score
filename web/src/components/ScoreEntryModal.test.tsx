@@ -1,0 +1,93 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { ScoreEntryModal } from "./ScoreEntryModal";
+import type { ColumnView } from "../types";
+
+const sampleColumn: ColumnView = {
+  id: "col-1",
+  name: "Mom",
+  color: "#c6a6b0",
+  members: [],
+  total: 0,
+  rank: 1,
+  canEdit: true,
+};
+
+describe("ScoreEntryModal", () => {
+  it("submits Golf rawScore and wentOut checkmark", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ScoreEntryModal
+        preset="golf"
+        roundLabel="Hole"
+        roundNumber={1}
+        column={sampleColumn}
+        busy={false}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Score value"), { target: { value: "6" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Save Score" }));
+
+    expect(onSave).toHaveBeenCalledWith({
+      round: 1,
+      columnId: "col-1",
+      rawScore: 6,
+      wentOut: true,
+    });
+  });
+
+  it("calculates and submits Hand & Foot Base + Card + Went out (+100)", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ScoreEntryModal
+        preset="hand_and_foot"
+        roundLabel="Round"
+        roundNumber={2}
+        column={sampleColumn}
+        busy={false}
+        onClose={vi.fn()}
+        onSave={onSave}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Base score"), { target: { value: "500+300" } });
+    fireEvent.change(screen.getByLabelText("Card score"), { target: { value: "420" } });
+    fireEvent.click(screen.getByRole("checkbox"));
+
+    // 800 + 420 + 100 = 1,320
+    expect(screen.getByText("1,320")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save Score" }));
+    expect(onSave).toHaveBeenCalledWith({
+      round: 2,
+      columnId: "col-1",
+      baseScore: 800,
+      cardScore: 420,
+      wentOut: true,
+    });
+  });
+
+  it("exposes Shot the Moon shortcut in Hearts", () => {
+    const onShootMoon = vi.fn().mockResolvedValue(undefined);
+    render(
+      <ScoreEntryModal
+        preset="hearts"
+        roundLabel="Hand"
+        roundNumber={1}
+        column={sampleColumn}
+        canShootMoon={true}
+        busy={false}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        onShootMoon={onShootMoon}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Shot the Moon/i }));
+    expect(onShootMoon).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,0 +1,778 @@
+"""Flask + Flask-SocketIO application for score.shmem.dev."""
+
+import copy
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+import uuid
+from collections import deque
+from datetime import timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from flask import Flask, jsonify, request
+from flask_socketio import SocketIO, join_room, leave_room
+from sqlalchemy.engine import make_url
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from . import engine
+from .account_cleanup import register_cleanup
+from .account_contracts import AccountsUnavailable, LocalNullAccounts
+from .account_remote import RemoteAccounts
+from .models import DeletedAccount, ScoreLobby, ScoreReceipt, ScoreResult, db
+from .presets import PRESET_ORDER, PRESETS, list_presets
+from .schema import schema_ready, upgrade
+from .time_utils import utcnow
+
+GUEST_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,96}$")
+CODE_RE = re.compile(r"^\d{4}$")
+COMPACTION_AGE = timedelta(hours=24)
+CREATE_RATE_LIMIT = 5
+CREATE_RATE_WINDOW_SEC = 60.0
+MAX_OPEN_LOBBIES_PER_CALLER = 20
+
+
+def _default_sqlite_uri() -> str:
+    local_dir = Path(__file__).resolve().parent.parent / ".local"
+    local_dir.mkdir(parents=True, exist_ok=True)
+    return f"sqlite:///{(local_dir / 'score.sqlite').as_posix()}"
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _json_fingerprint(action_name: str, data: dict) -> str:
+    canonical = json.dumps({"action": action_name, "data": data}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _allowed_origin(app: Flask) -> bool:
+    origin = request.headers.get("Origin")
+    if not origin:
+        return True
+    parsed_origin = urlsplit(origin)
+    origin_norm = f"{parsed_origin.scheme}://{parsed_origin.netloc}"
+    allowed = set()
+    for key in ("SCORE_PUBLIC_URL", "CARDS_PUBLIC_URL"):
+        raw = (app.config.get(key) or "").strip().rstrip("/")
+        if raw:
+            p = urlsplit(raw)
+            if p.scheme and p.netloc:
+                allowed.add(f"{p.scheme}://{p.netloc}")
+    extra = app.config.get("CORS_ORIGINS", "")
+    if isinstance(extra, str):
+        for item in extra.split(","):
+            item = item.strip().rstrip("/")
+            if item:
+                allowed.add(item)
+    elif isinstance(extra, (list, tuple, set)):
+        for item in extra:
+            if item:
+                allowed.add(str(item).strip().rstrip("/"))
+
+    public_host = urlsplit((app.config.get("SCORE_PUBLIC_URL") or app.config.get("CARDS_PUBLIC_URL") or "").strip()).hostname
+    if not allowed or public_host in {"localhost", "127.0.0.1"}:
+        allowed.update(
+            f"http://{host}:{port}"
+            for host in ("localhost", "127.0.0.1")
+            for port in range(3000, 3020)
+        )
+    return origin_norm in allowed
+
+
+def create_app(config=None, *, accounts=None):
+    app = Flask("score_server")
+    app.config.from_mapping(
+        SQLALCHEMY_DATABASE_URI=os.environ.get("DATABASE_URL") or _default_sqlite_uri(),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        MAX_CONTENT_LENGTH=64 * 1024,
+        TRUSTED_PROXY_HOPS=int(os.environ.get("TRUSTED_PROXY_HOPS", "0")),
+        SCORE_PUBLIC_URL=os.environ.get("SCORE_PUBLIC_URL", "http://localhost:3006"),
+        CARDS_PUBLIC_URL=os.environ.get("CARDS_PUBLIC_URL", "http://localhost:3000"),
+        CORS_ORIGINS=os.environ.get(
+            "CORS_ORIGINS",
+            "http://localhost:3000,http://localhost:3006",
+        ),
+        CARDS_COOKIE_NAME=os.environ.get("CARDS_COOKIE_NAME", ""),
+        CARDS_ACCOUNTS_URL=os.environ.get("CARDS_ACCOUNTS_URL", ""),
+        CARDS_SERVICE_ID=os.environ.get("CARDS_SERVICE_ID", "score-game"),
+        CARDS_SERVICE_TOKEN=os.environ.get("CARDS_SERVICE_TOKEN", ""),
+        CARDS_ACCOUNTS_TOKEN=os.environ.get("CARDS_ACCOUNTS_TOKEN", ""),
+        GAME_ACCOUNT_TOKENS=json.loads(os.environ.get("GAME_ACCOUNT_TOKENS", "{}")),
+        REQUIRE_ACCOUNTS=_bool_env("SCORE_REQUIRE_ACCOUNTS", False),
+        AUTO_CREATE_SCHEMA=_bool_env("SCORE_AUTO_CREATE_SCHEMA", True),
+        COMPONENT_VERSION=os.environ.get("SCORE_SERVER_VERSION", "development"),
+        SOURCE_REVISION=os.environ.get("SCORE_SOURCE_REVISION", "unknown"),
+        ENABLE_COMPACTION=_bool_env("SCORE_ENABLE_COMPACTION", True),
+    )
+    if config:
+        app.config.update(config)
+
+    uri = make_url(app.config["SQLALCHEMY_DATABASE_URI"])
+    if uri.drivername == "postgresql":
+        uri = uri.set(drivername="postgresql+psycopg2")
+    app.config["SQLALCHEMY_DATABASE_URI"] = uri
+
+    public = urlsplit((app.config.get("SCORE_PUBLIC_URL") or "").strip().rstrip("/"))
+    app.config["CARDS_COOKIE_SECURE"] = public.scheme == "https"
+
+    hops = int(app.config["TRUSTED_PROXY_HOPS"])
+    if hops:
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops)
+
+    accounts_token = app.config["CARDS_SERVICE_TOKEN"] or app.config["CARDS_ACCOUNTS_TOKEN"]
+    if accounts is not None:
+        account_adapter = accounts
+    elif app.config["CARDS_ACCOUNTS_URL"] and accounts_token:
+        account_adapter = RemoteAccounts(
+            app.config["CARDS_ACCOUNTS_URL"],
+            app.config["CARDS_SERVICE_ID"] or "score-game",
+            accounts_token,
+        )
+    elif app.config["REQUIRE_ACCOUNTS"]:
+        raise ValueError("SCORE_REQUIRE_ACCOUNTS=1 requires CARDS_ACCOUNTS_URL and CARDS_SERVICE_TOKEN")
+    else:
+        account_adapter = LocalNullAccounts()
+
+    app.extensions["accounts"] = account_adapter
+    db.init_app(app)
+
+    if app.config["AUTO_CREATE_SCHEMA"]:
+        with app.app_context():
+            upgrade()
+
+    socketio = SocketIO(
+        app,
+        path="/score/socket.io",
+        async_mode="threading",
+        cors_allowed_origins="*",
+        logger=False,
+        engineio_logger=False,
+    )
+    app.extensions["socketio"] = socketio
+
+    room_lock = threading.RLock()
+    app.extensions["room_lock"] = room_lock
+    create_buckets: dict[str, deque[float]] = {}
+    sid_principals: dict[str, str] = {}
+    stop_compaction = threading.Event()
+    app.extensions["score.stop_compaction"] = stop_compaction
+
+    def get_accounts():
+        return app.extensions["accounts"]
+
+    def guest_token() -> str | None:
+        token = (request.headers.get("X-Score-Guest-Token") or "").strip()
+        if token and GUEST_TOKEN_RE.match(token):
+            return token
+        return None
+
+    def resolve_caller(*, require_csrf: bool = False):
+        """Resolve signed-in account (outside room lock) or guest token."""
+        adapter = get_accounts()
+        identity = adapter.cookie_user()
+        if identity is not None:
+            if not identity.email_verified:
+                return None, None, ("Please verify your email address on Cards first.", 403, "EMAIL_UNVERIFIED")
+            if require_csrf and not adapter.valid_csrf():
+                return None, None, ("Invalid or expired session token. Please refresh.", 403, "CSRF_INVALID")
+            with room_lock:
+                if db.session.get(DeletedAccount, identity.id) is not None:
+                    return None, None, ("Account has been deleted.", 403, "ACCOUNT_DELETED")
+            return f"account:{identity.id}", identity, None
+
+        if require_csrf and not _allowed_origin(app):
+            return None, None, ("Origin not allowed.", 403, "ORIGIN_INVALID")
+
+        token = guest_token()
+        if token:
+            return f"guest:{token}", None, None
+        return None, None, None
+
+    def announce(lobby_id: str, code: str, revision: int):
+        socketio.emit(
+            "lobby_updated",
+            {"lobbyId": lobby_id, "code": code, "revision": revision},
+            room=f"lobby:{lobby_id}",
+            namespace="/score",
+        )
+
+    def disconnect_principal(principal: str):
+        with room_lock:
+            sids = [sid for sid, p in sid_principals.items() if p == principal]
+        for sid in sids:
+            try:
+                socketio.server.disconnect(sid, namespace="/score")
+            except Exception:
+                pass
+
+    register_cleanup(app, room_lock, announce, disconnect_principal)
+
+    @app.after_request
+    def security_headers(response):
+        if request.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.errorhandler(AccountsUnavailable)
+    def handle_accounts_unavailable(_err):
+        return (
+            jsonify(
+                error="Accounts service is temporarily unavailable. Please try again.",
+                code="ACCOUNTS_UNAVAILABLE",
+            ),
+            503,
+        )
+
+    def check_create_rate_limit(caller_key: str) -> str | None:
+        now = time.monotonic()
+        bucket = create_buckets.setdefault(caller_key, deque())
+        while bucket and now - bucket[0] > CREATE_RATE_WINDOW_SEC:
+            bucket.popleft()
+        if len(bucket) >= CREATE_RATE_LIMIT:
+            return "You're creating lobbies too quickly. Please wait a moment."
+        bucket.append(now)
+        return None
+
+    def _active_lobby_count_for(caller_key: str) -> int:
+        count = 0
+        for row in ScoreLobby.query.filter_by(status="active").all():
+            if engine.find_member_by_key(row.payload, caller_key) is not None:
+                count += 1
+        return count
+
+    def _find_lobby_by_ref(ref: str) -> ScoreLobby | None:
+        cleaned = (ref or "").strip()
+        if CODE_RE.match(cleaned):
+            active = (
+                ScoreLobby.query.filter_by(code=cleaned, status="active")
+                .order_by(ScoreLobby.updated_at.desc())
+                .first()
+            )
+            if active is not None:
+                return active
+            return (
+                ScoreLobby.query.filter_by(code=cleaned)
+                .order_by(ScoreLobby.updated_at.desc())
+                .first()
+            )
+        return db.session.get(ScoreLobby, cleaned)
+
+    def _check_idempotency(lobby_id: str, action_id: str | None, fingerprint: str):
+        if not action_id:
+            return None
+        receipt = db.session.get(ScoreReceipt, (lobby_id, action_id))
+        if receipt is None:
+            return None
+        if receipt.fingerprint != fingerprint:
+            return (
+                jsonify(error="Conflicting retry for the same action ID.", code="ACTION_CONFLICT"),
+                409,
+            )
+        return jsonify(receipt.response), receipt.status_code
+
+    def _save_receipt(
+        lobby_id: str,
+        action_id: str | None,
+        principal: str,
+        fingerprint: str,
+        status_code: int,
+        response_body: dict,
+    ):
+        if not action_id:
+            return
+        db.session.add(
+            ScoreReceipt(
+                lobby_id=lobby_id,
+                action_id=action_id[:64],
+                principal=principal,
+                fingerprint=fingerprint,
+                status_code=status_code,
+                response=response_body,
+                created_at=utcnow(),
+            )
+        )
+
+    @app.get("/health")
+    def health():
+        return jsonify(
+            status="ok",
+            component="score-game",
+            version=app.config["COMPONENT_VERSION"],
+            revision=app.config["SOURCE_REVISION"],
+        )
+
+    @app.get("/ready")
+    def ready():
+        configured = (
+            not app.config["REQUIRE_ACCOUNTS"]
+            or (
+                bool(app.config["CARDS_ACCOUNTS_URL"])
+                and bool(app.config["CARDS_SERVICE_TOKEN"] or app.config["CARDS_ACCOUNTS_TOKEN"])
+            )
+        )
+        ok = configured and schema_ready()
+        return jsonify(status="ready" if ok else "not-ready", component="score-game"), (
+            200 if ok else 503
+        )
+
+    @app.get("/api/score/presets")
+    def get_presets():
+        return jsonify(presets=list_presets())
+
+    @app.get("/api/score/lobbies/open")
+    def list_open_lobbies():
+        caller_key, _identity, err = resolve_caller()
+        if err:
+            return jsonify(error=err[0], code=err[2]), err[1]
+        if not caller_key:
+            return jsonify(lobbies=[])
+        with room_lock:
+            rows = (
+                ScoreLobby.query.filter_by(status="active")
+                .order_by(ScoreLobby.updated_at.desc())
+                .all()
+            )
+            summaries = [
+                engine.project_open_summary(row.payload, caller_key)
+                for row in rows
+                if engine.find_member_by_key(row.payload, caller_key) is not None
+            ]
+        return jsonify(lobbies=summaries)
+
+    @app.post("/api/score/lobbies")
+    def create_lobby():
+        caller_key, identity, err = resolve_caller(require_csrf=True)
+        if err:
+            return jsonify(error=err[0], code=err[2]), err[1]
+        if not caller_key:
+            return jsonify(error="Missing guest session token.", code="GUEST_TOKEN_REQUIRED"), 400
+
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify(error="Invalid JSON payload."), 400
+
+        preset_id = str(body.get("preset", "bespoke")).strip()
+        creator_name = (
+            identity.username
+            if identity is not None
+            else str(body.get("displayName", "")).strip()
+        )
+        creator_icon = identity.profile_icon if identity is not None else "user"
+        creator_account_id = identity.id if identity is not None else None
+        initial_players = body.get("players") if isinstance(body.get("players"), list) else []
+        initial_teams = body.get("teams") if isinstance(body.get("teams"), list) else []
+
+        with room_lock:
+            rate_err = check_create_rate_limit(caller_key)
+            if rate_err:
+                return jsonify(error=rate_err, code="RATE_LIMITED"), 429
+            if _active_lobby_count_for(caller_key) >= MAX_OPEN_LOBBIES_PER_CALLER:
+                return (
+                    jsonify(
+                        error=f"You already have {MAX_OPEN_LOBBIES_PER_CALLER} open lobbies. Finish or leave one first.",
+                        code="MAX_OPEN_LOBBIES",
+                    ),
+                    400,
+                )
+
+            active_codes = {
+                row.code
+                for row in ScoreLobby.query.filter_by(status="active")
+                .with_entities(ScoreLobby.code)
+                .all()
+            }
+            lobby_id = str(uuid.uuid4())
+            try:
+                code = engine.generate_code(active_codes)
+                payload = engine.create_lobby_state(
+                    lobby_id=lobby_id,
+                    code=code,
+                    preset_id=preset_id,
+                    config_input=body,
+                    creator_key=caller_key,
+                    creator_account_id=creator_account_id,
+                    creator_name=creator_name,
+                    creator_icon=creator_icon,
+                    initial_players=initial_players,
+                    initial_teams=initial_teams,
+                )
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
+
+            now = utcnow()
+            row = ScoreLobby(
+                id=lobby_id,
+                code=code,
+                status="active",
+                preset=payload["preset"],
+                title=payload["title"],
+                payload=payload,
+                created_at=now,
+                updated_at=now,
+            )
+            db.session.add(row)
+            db.session.commit()
+            projected = engine.project_lobby(payload, caller_key)
+
+        return jsonify(lobby=projected), 201
+
+    @app.get("/api/score/lobbies/<ref>")
+    def get_lobby(ref):
+        caller_key, _identity, err = resolve_caller()
+        if err:
+            return jsonify(error=err[0], code=err[2]), err[1]
+        with room_lock:
+            row = _find_lobby_by_ref(ref)
+            if row is None:
+                return jsonify(error="Scoresheet not found. Double-check the 4-digit code.", code="NOT_FOUND"), 404
+            projected = engine.project_lobby(row.payload, caller_key)
+        return jsonify(lobby=projected)
+
+    def _mutate_lobby(ref: str, action_name: str, mutator):
+        caller_key, identity, err = resolve_caller(require_csrf=True)
+        if err:
+            return jsonify(error=err[0], code=err[2]), err[1]
+        if not caller_key:
+            return jsonify(error="Missing guest session token.", code="GUEST_TOKEN_REQUIRED"), 400
+
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify(error="Invalid JSON payload."), 400
+
+        action_id = body.get("actionId")
+        if action_id is not None and not isinstance(action_id, str):
+            return jsonify(error="Invalid actionId."), 400
+        expected_rev = body.get("expectedRevision")
+        fingerprint = _json_fingerprint(action_name, {k: v for k, v in body.items() if k != "actionId"})
+
+        broadcast = None
+        with room_lock:
+            row = _find_lobby_by_ref(ref)
+            if row is None:
+                return jsonify(error="Scoresheet not found.", code="NOT_FOUND"), 404
+
+            replay = _check_idempotency(row.id, action_id, fingerprint)
+            if replay is not None:
+                return replay
+
+            data = copy.deepcopy(row.payload)
+            if expected_rev is not None and expected_rev != data["revision"]:
+                return (
+                    jsonify(
+                        error="Scoresheet was updated by someone else. Refreshing.",
+                        code="STALE_REVISION",
+                        lobby=engine.project_lobby(data, caller_key),
+                    ),
+                    409,
+                )
+
+            try:
+                result_records = mutator(data, body, caller_key, identity)
+            except PermissionError as exc:
+                return jsonify(error=str(exc), code="FORBIDDEN"), 403
+            except ValueError as exc:
+                return jsonify(error=str(exc), code="INVALID_ACTION"), 400
+
+            now = utcnow()
+            row.payload = data
+            row.status = data["status"]
+            row.title = data["title"]
+            row.updated_at = now
+            if data["status"] in ("finished", "closed") and row.terminal_at is None:
+                row.terminal_at = now
+
+            if result_records:
+                for rec in result_records:
+                    existing_res = ScoreResult.query.filter_by(
+                        lobby_id=rec["lobby_id"], user_id=rec["user_id"]
+                    ).first()
+                    if existing_res is None:
+                        db.session.add(
+                            ScoreResult(
+                                lobby_id=rec["lobby_id"],
+                                user_id=rec["user_id"],
+                                preset=rec["preset"],
+                                game_name=rec["game_name"],
+                                scoring_mode=rec["scoring_mode"],
+                                win_direction=rec["win_direction"],
+                                final_score=rec["final_score"],
+                                rank=rec["rank"],
+                                won=rec["won"],
+                                rounds_played=rec["rounds_played"],
+                                player_count=rec["player_count"],
+                                completed_at=now,
+                                detail=rec["detail"],
+                            )
+                        )
+
+            response_body = {"lobby": engine.project_lobby(data, caller_key)}
+            _save_receipt(row.id, action_id, caller_key, fingerprint, 200, response_body)
+            db.session.commit()
+            broadcast = (row.id, row.code, data["revision"])
+
+        if broadcast is not None:
+            announce(*broadcast)
+        return jsonify(response_body)
+
+    @app.post("/api/score/lobbies/<ref>/join")
+    def join_lobby_route(ref):
+        def mutate(data, body, caller_key, identity):
+            name = (
+                identity.username
+                if identity is not None
+                else str(body.get("displayName", "")).strip()
+            )
+            icon = identity.profile_icon if identity is not None else "user"
+            uid = identity.id if identity is not None else None
+            engine.join_lobby(
+                data,
+                key=caller_key,
+                account_id=uid,
+                name=name,
+                profile_icon=icon,
+                claim_member_id=body.get("claimMemberId"),
+                team_id=body.get("teamId"),
+                new_team_name=body.get("newTeamName"),
+            )
+        return _mutate_lobby(ref, "join", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/players")
+    def add_offline_player_route(ref):
+        def mutate(data, body, caller_key, _identity):
+            engine.add_offline_player(
+                data,
+                caller_key=caller_key,
+                name=body.get("name", ""),
+                team_id=body.get("teamId"),
+            )
+        return _mutate_lobby(ref, "add_offline_player", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/teams")
+    def add_team_route(ref):
+        def mutate(data, body, caller_key, _identity):
+            engine.add_team(data, caller_key=caller_key, name=body.get("name", ""))
+        return _mutate_lobby(ref, "add_team", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/columns/<column_id>/rename")
+    def rename_column_route(ref, column_id):
+        def mutate(data, body, caller_key, _identity):
+            engine.rename_column(
+                data,
+                caller_key=caller_key,
+                column_id=column_id,
+                name=body.get("name", ""),
+            )
+        return _mutate_lobby(ref, f"rename:{column_id}", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/columns/<column_id>/remove")
+    def remove_column_route(ref, column_id):
+        def mutate(data, _body, caller_key, _identity):
+            engine.remove_column(data, caller_key=caller_key, column_id=column_id)
+        return _mutate_lobby(ref, f"remove:{column_id}", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/members/<member_id>/team")
+    def assign_team_route(ref, member_id):
+        def mutate(data, body, caller_key, _identity):
+            engine.assign_member_team(
+                data,
+                caller_key=caller_key,
+                member_id=member_id,
+                team_id=body.get("teamId", ""),
+            )
+        return _mutate_lobby(ref, f"assign_team:{member_id}", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/settings")
+    def update_settings_route(ref):
+        def mutate(data, body, caller_key, _identity):
+            engine.update_settings(
+                data,
+                caller_key=caller_key,
+                self_only_lock=body.get("selfOnlyLock"),
+            )
+        return _mutate_lobby(ref, "settings", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/rounds")
+    def add_round_route(ref):
+        def mutate(data, _body, caller_key, _identity):
+            engine.add_round(data, caller_key=caller_key)
+        return _mutate_lobby(ref, "add_round", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/rounds/delete-last")
+    def delete_last_round_route(ref):
+        def mutate(data, _body, caller_key, _identity):
+            engine.delete_last_round(data, caller_key=caller_key)
+        return _mutate_lobby(ref, "delete_last_round", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/scores")
+    def set_score_route(ref):
+        def mutate(data, body, caller_key, _identity):
+            engine.set_round_score(
+                data,
+                caller_key=caller_key,
+                round_number=body.get("round"),
+                column_id=str(body.get("columnId", "")),
+                data=body,
+            )
+        return _mutate_lobby(ref, "set_score", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/scores/adjust")
+    def adjust_score_route(ref):
+        def mutate(data, body, caller_key, _identity):
+            engine.adjust_score(
+                data,
+                caller_key=caller_key,
+                column_id=str(body.get("columnId", "")),
+                delta=body.get("delta"),
+                round_number=body.get("round"),
+            )
+        return _mutate_lobby(ref, "adjust_score", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/shoot-moon")
+    def shoot_moon_route(ref):
+        def mutate(data, body, caller_key, _identity):
+            engine.shoot_moon(
+                data,
+                caller_key=caller_key,
+                round_number=body.get("round"),
+                column_id=str(body.get("columnId", "")),
+            )
+        return _mutate_lobby(ref, "shoot_moon", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/finish")
+    def finish_lobby_route(ref):
+        def mutate(data, _body, caller_key, _identity):
+            return engine.finish_game(data, caller_key=caller_key)
+        return _mutate_lobby(ref, "finish", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/leave")
+    def leave_lobby_route(ref):
+        def mutate(data, _body, caller_key, _identity):
+            engine.leave_lobby(data, caller_key=caller_key)
+        return _mutate_lobby(ref, "leave", mutate)
+
+    @app.post("/api/score/lobbies/<ref>/close")
+    def close_lobby_route(ref):
+        def mutate(data, _body, caller_key, _identity):
+            engine.close_lobby(data, caller_key=caller_key)
+        return _mutate_lobby(ref, "close", mutate)
+
+    @app.get("/api/score/stats")
+    def get_stats():
+        _caller_key, identity, err = resolve_caller()
+        if err:
+            return jsonify(error=err[0], code=err[2]), err[1]
+        if identity is None:
+            return jsonify(error="Sign in to view your game stats.", code="AUTH_REQUIRED"), 401
+
+        rows = ScoreResult.query.filter_by(user_id=identity.id).all()
+        total_games = len(rows)
+        total_wins = sum(1 for r in rows if r.won)
+        overall_win_rate = round((total_wins / total_games) * 100) if total_games else 0
+
+        by_preset = []
+        for preset_id in PRESET_ORDER:
+            spec = PRESETS[preset_id]
+            subset = [r for r in rows if r.preset == preset_id]
+            played = len(subset)
+            wins = sum(1 for r in subset if r.won)
+            win_rate = round((wins / played) * 100) if played else 0
+            best_score = None
+            if played and preset_id != "bespoke":
+                scores = [r.final_score for r in subset]
+                best_score = min(scores) if spec.win_direction == "lowest" else max(scores)
+            by_preset.append(
+                {
+                    "preset": preset_id,
+                    "label": spec.label,
+                    "winDirection": None if preset_id == "bespoke" else spec.win_direction,
+                    "gamesPlayed": played,
+                    "wins": wins,
+                    "winRate": win_rate,
+                    "bestScore": best_score,
+                }
+            )
+
+        return jsonify(
+            user={
+                "id": str(identity.id),
+                "username": identity.username,
+                "profileIcon": identity.profile_icon,
+            },
+            overall={
+                "gamesPlayed": total_games,
+                "wins": total_wins,
+                "winRate": overall_win_rate,
+            },
+            byPreset=by_preset,
+        )
+
+    # Socket.IO handlers for real-time updates
+    @socketio.on("connect", namespace="/score")
+    def on_connect():
+        try:
+            caller_key, _identity, err = resolve_caller()
+            if err:
+                return False
+        except AccountsUnavailable:
+            return False
+        if caller_key:
+            with room_lock:
+                sid_principals[request.sid] = caller_key
+        return True
+
+    @socketio.on("disconnect", namespace="/score")
+    def on_disconnect():
+        with room_lock:
+            sid_principals.pop(request.sid, None)
+
+    @socketio.on("subscribe", namespace="/score")
+    def on_subscribe(data):
+        ref = (data or {}).get("code") or (data or {}).get("lobbyId") or ""
+        with room_lock:
+            row = _find_lobby_by_ref(str(ref))
+            if row is None:
+                return {"ok": False, "error": "Scoresheet not found."}
+            join_room(f"lobby:{row.id}")
+            return {"ok": True, "lobbyId": row.id, "code": row.code, "revision": row.payload["revision"]}
+
+    @socketio.on("unsubscribe", namespace="/score")
+    def on_unsubscribe(data):
+        lobby_id = (data or {}).get("lobbyId")
+        if lobby_id:
+            leave_room(f"lobby:{lobby_id}")
+
+    def compact_terminal_storage():
+        """Compact closed/finished lobbies and receipts older than 24h. Never touches active lobbies."""
+        cutoff = utcnow() - COMPACTION_AGE
+        with app.app_context():
+            with room_lock:
+                ScoreReceipt.query.filter(ScoreReceipt.created_at < cutoff).delete()
+                ScoreLobby.query.filter(
+                    ScoreLobby.status == "closed",
+                    ScoreLobby.terminal_at.isnot(None),
+                    ScoreLobby.terminal_at < cutoff,
+                ).delete()
+                db.session.commit()
+
+    app.extensions["score.compact"] = compact_terminal_storage
+
+    if app.config["ENABLE_COMPACTION"]:
+        def _loop():
+            while not stop_compaction.wait(3600):
+                try:
+                    compact_terminal_storage()
+                except Exception:
+                    app.logger.exception("Score compaction sweep failed")
+
+        threading.Thread(target=_loop, daemon=True, name="score-compaction").start()
+
+    return app
