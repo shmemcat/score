@@ -697,7 +697,13 @@ def evaluate_end_condition(payload: dict[str, Any]) -> dict[str, Any]:
             latest = scored_rounds[-1]
             if all(col_id in latest["scores"] for col_id in column_ids):
                 standings = compute_standings(payload)
-                if any(item["total"] >= target_score for item in standings):
+                starting_score = int(settings.get("startingScore", 0))
+                reached = (
+                    any(item["total"] <= target_score for item in standings)
+                    if target_score < starting_score
+                    else any(item["total"] >= target_score for item in standings)
+                )
+                if reached:
                     return {
                         "met": True,
                         "reason": f"Target score of {target_score:,} reached.",

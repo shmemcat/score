@@ -1538,6 +1538,15 @@ select:focus-visible {
   color: var(--muted);
 }
 
+.golf-penalty-note {
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+  font-size: 13px;
+}
+
 .quick-chips {
   display: flex;
   flex-wrap: wrap;

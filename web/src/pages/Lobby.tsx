@@ -38,7 +38,7 @@ function rankBadge(rank: number): string {
 export function Lobby() {
   const { code = "" } = useParams<{ code: string }>();
   const navigate = useNavigate();
-  const { user } = useAccount();
+  const { user, loading: accountLoading } = useAccount();
 
   const [lobby, setLobby] = useState<LobbyView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -111,7 +111,11 @@ export function Lobby() {
       });
       socket.on("connect", () => {
         setConnected(true);
-        socket?.emit("subscribe", { code });
+        socket?.emit("subscribe", { code }, (ack?: { ok?: boolean; revision?: number }) => {
+          if (ack?.revision && ack.revision > revisionRef.current) {
+            void load(true);
+          }
+        });
       });
       socket.on("disconnect", () => {
         setConnected(false);
@@ -124,7 +128,14 @@ export function Lobby() {
     } catch {
       // Fallback gracefully if Socket.IO isn't available in test environment
     }
+    const handleVisible = () => {
+      if (document.visibilityState === "visible") {
+        void load(true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisible);
     return () => {
+      document.removeEventListener("visibilitychange", handleVisible);
       if (socket) {
         socket.disconnect();
       }
@@ -308,7 +319,7 @@ export function Lobby() {
       ) : null}
 
       {/* Join prompt for visitors entering via 4-digit code */}
-      {isActive && !lobby.me ? (
+      {isActive && !lobby.me && !accountLoading ? (
         <form className="join-banner-card" onSubmit={handleJoin}>
           <div className="join-banner-head">
             <h2>Join this scoresheet</h2>
@@ -601,7 +612,19 @@ export function Lobby() {
                     type="button"
                     className="btn btn-ghost btn-sm"
                     disabled={busy}
-                    onClick={() => void runMutation(() => deleteLastRound(lobby.code))}
+                    onClick={() => {
+                      const lastHasScores =
+                        activeRound && Object.keys(activeRound.scores).length > 0;
+                      if (
+                        lastHasScores &&
+                        !window.confirm(
+                          `Remove ${lobby.settings.roundLabel} ${activeRound.number} and its entered scores?`,
+                        )
+                      ) {
+                        return;
+                      }
+                      void runMutation(() => deleteLastRound(lobby.code));
+                    }}
                   >
                     Remove last {lobby.settings.roundLabel.toLowerCase()}
                   </button>

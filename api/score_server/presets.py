@@ -158,6 +158,8 @@ def build_lobby_config(preset_id: str, raw: dict[str, Any]) -> tuple[str, dict[s
         )
         if starting_score is None:
             starting_score = 0
+        if target_score is not None and target_score == starting_score:
+            raise ValueError("Target score must differ from starting score.")
         return title, {
             "winDirection": win_direction,
             "targetScore": target_score,

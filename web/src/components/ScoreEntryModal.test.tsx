@@ -90,4 +90,35 @@ describe("ScoreEntryModal", () => {
     fireEvent.click(screen.getByRole("button", { name: /Shot the Moon/i }));
     expect(onShootMoon).toHaveBeenCalledTimes(1);
   });
+
+  it("shows active Golf +10 penalty context and handles Hand & Foot sign toggle cleanly", () => {
+    const { unmount } = render(
+      <ScoreEntryModal
+        preset="golf"
+        roundLabel="Hole"
+        roundNumber={1}
+        column={sampleColumn}
+        existing={{ rawScore: 8, wentOut: true, golfSetPenalty: 10, value: 18 }}
+        busy={false}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Raw 8 \+ 10 set penalty/i)).toBeTruthy();
+    unmount();
+
+    render(
+      <ScoreEntryModal
+        preset="hand_and_foot"
+        roundLabel="Round"
+        roundNumber={1}
+        column={sampleColumn}
+        busy={false}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "±" }));
+    expect((screen.getByLabelText("Base score") as HTMLInputElement).value).toBe("-");
+  });
 });

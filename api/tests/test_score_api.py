@@ -420,3 +420,111 @@ def test_accounts_unavailable_csrf_and_delete_user_callback(env):
 
     # Deleted user is fenced from API
     assert client.get("/api/score/stats", headers=account_headers("alice")).status_code == 403
+
+
+def test_bespoke_countdown_target_and_equal_target_rejection(env):
+    _app, client, _accounts = env
+    headers = guest_headers("guest_countdown_123456")
+
+    bad = client.post(
+        "/api/score/lobbies",
+        json={
+            "preset": "bespoke",
+            "title": "Bad Target",
+            "startingScore": 0,
+            "targetScore": 0,
+            "displayName": "Alex",
+        },
+        headers=headers,
+    )
+    assert bad.status_code == 400
+
+    create = client.post(
+        "/api/score/lobbies",
+        json={
+            "preset": "bespoke",
+            "title": "Darts 501",
+            "winDirection": "lowest",
+            "startingScore": 501,
+            "targetScore": 0,
+            "displayName": "Alex",
+        },
+        headers=headers,
+    )
+    assert create.status_code == 201
+    lobby = create.get_json()["lobby"]
+    col_id = lobby["columns"][0]["id"]
+
+    # Round 1: -60 -> total 441 (not yet <= 0)
+    r1 = client.post(
+        f"/api/score/lobbies/{lobby['code']}/scores",
+        json={"round": 1, "columnId": col_id, "value": -60},
+        headers=headers,
+    )
+    assert r1.status_code == 200
+    assert r1.get_json()["lobby"]["endCondition"]["met"] is False
+
+    # Round 2: -441 -> total 0 (reached countdown target!)
+    r2 = client.post(
+        f"/api/score/lobbies/{lobby['code']}/scores",
+        json={"round": 2, "columnId": col_id, "value": -441},
+        headers=headers,
+    )
+    assert r2.status_code == 200
+    assert r2.get_json()["lobby"]["endCondition"]["met"] is True
+
+
+def test_golf_negative_tie_seat_reclaim_and_action_idempotency(env):
+    _app, client, _accounts = env
+    create = client.post(
+        "/api/score/lobbies",
+        json={"preset": "golf", "players": ["BobSeat"]},
+        headers=account_headers("alice"),
+    )
+    lobby = create.get_json()["lobby"]
+    code = lobby["code"]
+    bob_seat = lobby["claimableSeats"][0]["memberId"]
+    client.post(f"/api/score/lobbies/{code}/join", json={"claimMemberId": bob_seat}, headers=account_headers("bob"))
+    alice_col, bob_col = [c["id"] for c in lobby["columns"]]
+
+    # Negative score tie (-4 vs -4) still applies +10 penalty -> 6
+    client.post(
+        f"/api/score/lobbies/{code}/scores",
+        json={"round": 1, "columnId": alice_col, "rawScore": -4, "wentOut": True, "actionId": "act-neg-1"},
+        headers=account_headers("alice"),
+    )
+    # Identical retry replays 200; conflicting payload with same actionId returns 409
+    replay = client.post(
+        f"/api/score/lobbies/{code}/scores",
+        json={"round": 1, "columnId": alice_col, "rawScore": -4, "wentOut": True, "actionId": "act-neg-1"},
+        headers=account_headers("alice"),
+    )
+    assert replay.status_code == 200
+    conflict = client.post(
+        f"/api/score/lobbies/{code}/scores",
+        json={"round": 1, "columnId": alice_col, "rawScore": 2, "wentOut": True, "actionId": "act-neg-1"},
+        headers=account_headers("alice"),
+    )
+    assert conflict.status_code == 409
+
+    res = client.post(
+        f"/api/score/lobbies/{code}/scores",
+        json={"round": 1, "columnId": bob_col, "rawScore": -4},
+        headers=account_headers("bob"),
+    )
+    r1 = res.get_json()["lobby"]["rounds"][0]["scores"]
+    assert r1[alice_col]["golfSetPenalty"] == 10
+    assert r1[alice_col]["value"] == 6
+
+    # Bob leaves mid-game (with scores), then reclaims his seat
+    client.post(f"/api/score/lobbies/{code}/leave", json={}, headers=account_headers("bob"))
+    after_leave = client.get(f"/api/score/lobbies/{code}", headers=account_headers("bob")).get_json()["lobby"]
+    assert after_leave["me"] is None
+    assert len(after_leave["claimableSeats"]) == 1
+    reclaim = client.post(
+        f"/api/score/lobbies/{code}/join",
+        json={"claimMemberId": after_leave["claimableSeats"][0]["memberId"]},
+        headers=account_headers("bob"),
+    )
+    assert reclaim.status_code == 200
+    assert reclaim.get_json()["lobby"]["me"] is not None

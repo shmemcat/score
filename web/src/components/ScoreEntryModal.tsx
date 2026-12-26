@@ -75,12 +75,14 @@ export function ScoreEntryModal({
       return current.slice(0, -1);
     }
     if (key === "±") {
-      if (!current) return "-";
+      if (!current || current === "0") return "-";
+      if (current === "-") return "";
       if (current.startsWith("-")) return current.slice(1);
       return `-${current}`;
     }
     if (key === "+" || key === "-") {
-      if (!current) return key === "-" ? "-" : "";
+      if (!current || current === "0") return key === "-" ? "-" : "";
+      if (current === "-") return key === "-" ? "-" : "";
       if (current.endsWith("+") || current.endsWith("-")) {
         return current.slice(0, -1) + key;
       }
@@ -283,17 +285,25 @@ export function ScoreEntryModal({
               ) : null}
 
               {preset === "golf" ? (
-                <label className="smart-checkbox">
-                  <input
-                    type="checkbox"
-                    checked={wentOut}
-                    onChange={(e) => setWentOut(e.target.checked)}
-                  />
-                  <span>
-                    <strong>Went out</strong>
-                    <small>Auto-adds +10 if anyone ties or beats this hole score</small>
-                  </span>
-                </label>
+                <>
+                  {existing?.golfSetPenalty ? (
+                    <div className="golf-penalty-note">
+                      Raw {existing.rawScore} + {existing.golfSetPenalty} set penalty ={" "}
+                      <strong>{existing.value}</strong> (tied or beaten on this hole)
+                    </div>
+                  ) : null}
+                  <label className="smart-checkbox">
+                    <input
+                      type="checkbox"
+                      checked={wentOut}
+                      onChange={(e) => setWentOut(e.target.checked)}
+                    />
+                    <span>
+                      <strong>Went out</strong>
+                      <small>Auto-adds +10 if anyone ties or beats this hole score</small>
+                    </span>
+                  </label>
+                </>
               ) : null}
             </div>
           )}

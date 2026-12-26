@@ -5,7 +5,7 @@ import { ApiError, cardsUserPageUrl, fetchUserStats } from "../lib/api";
 import type { UserStatsResponse } from "../types";
 
 export function User() {
-  const { user, loading, accountsAvailable, login, logout } = useAccount();
+  const { user, loading, accountsAvailable, login, logout, refresh } = useAccount();
 
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -26,12 +26,16 @@ export function User() {
     void fetchUserStats()
       .then((data) => setStats(data))
       .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          void refresh();
+          return;
+        }
         setStatsError(
           err instanceof ApiError ? err.message : "Could not load your game stats.",
         );
       })
       .finally(() => setStatsLoading(false));
-  }, [user]);
+  }, [user, refresh]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();

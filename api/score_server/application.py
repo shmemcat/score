@@ -53,12 +53,7 @@ def _json_fingerprint(action_name: str, data: dict) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _allowed_origin(app: Flask) -> bool:
-    origin = request.headers.get("Origin")
-    if not origin:
-        return True
-    parsed_origin = urlsplit(origin)
-    origin_norm = f"{parsed_origin.scheme}://{parsed_origin.netloc}"
+def _allowed_origins_set(app: Flask) -> set[str]:
     allowed = set()
     for key in ("SCORE_PUBLIC_URL", "CARDS_PUBLIC_URL"):
         raw = (app.config.get(key) or "").strip().rstrip("/")
@@ -77,14 +72,25 @@ def _allowed_origin(app: Flask) -> bool:
             if item:
                 allowed.add(str(item).strip().rstrip("/"))
 
-    public_host = urlsplit((app.config.get("SCORE_PUBLIC_URL") or app.config.get("CARDS_PUBLIC_URL") or "").strip()).hostname
+    public_host = urlsplit(
+        (app.config.get("SCORE_PUBLIC_URL") or app.config.get("CARDS_PUBLIC_URL") or "").strip()
+    ).hostname
     if not allowed or public_host in {"localhost", "127.0.0.1"}:
         allowed.update(
             f"http://{host}:{port}"
             for host in ("localhost", "127.0.0.1")
             for port in range(3000, 3020)
         )
-    return origin_norm in allowed
+    return allowed
+
+
+def _allowed_origin(app: Flask) -> bool:
+    origin = request.headers.get("Origin")
+    if not origin:
+        return True
+    parsed_origin = urlsplit(origin)
+    origin_norm = f"{parsed_origin.scheme}://{parsed_origin.netloc}"
+    return origin_norm in _allowed_origins_set(app)
 
 
 def create_app(config=None, *, accounts=None):
@@ -152,7 +158,7 @@ def create_app(config=None, *, accounts=None):
         app,
         path="/score/socket.io",
         async_mode="threading",
-        cors_allowed_origins="*",
+        cors_allowed_origins=sorted(_allowed_origins_set(app)),
         logger=False,
         engineio_logger=False,
     )

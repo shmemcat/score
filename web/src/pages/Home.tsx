@@ -186,9 +186,23 @@ export function Home() {
       body.scoringMode = scoringMode;
     }
 
+    const parseWhole = (raw: string, label: string): number | null | "invalid" => {
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      if (!/^-?\d+$/.test(trimmed)) {
+        setCreateError(`${label} must be a whole number.`);
+        return "invalid";
+      }
+      return Number.parseInt(trimmed, 10);
+    };
+
     if (selectedPreset === "clear_the_deck") {
-      if (targetScore.trim()) body.targetScore = Number.parseInt(targetScore.trim(), 10);
-      if (roundLimit.trim()) body.roundLimit = Number.parseInt(roundLimit.trim(), 10);
+      const parsedTarget = parseWhole(targetScore, "Target score");
+      if (parsedTarget === "invalid") return;
+      const parsedLimit = parseWhole(roundLimit, "Round limit");
+      if (parsedLimit === "invalid") return;
+      if (parsedTarget !== null) body.targetScore = parsedTarget;
+      if (parsedLimit !== null) body.roundLimit = parsedLimit;
     }
 
     if (selectedPreset === "bespoke") {
@@ -196,12 +210,18 @@ export function Home() {
         setCreateError("Enter a name for your custom game.");
         return;
       }
+      const parsedTarget = parseWhole(targetScore, "Target score");
+      if (parsedTarget === "invalid") return;
+      const parsedLimit = parseWhole(roundLimit, "Round limit");
+      if (parsedLimit === "invalid") return;
+      const parsedStart = parseWhole(startingScore, "Starting score");
+      if (parsedStart === "invalid") return;
       body.title = customTitle.trim();
       body.winDirection = winDirection;
       body.scoringMode = scoringMode;
-      if (targetScore.trim()) body.targetScore = Number.parseInt(targetScore.trim(), 10);
-      if (roundLimit.trim()) body.roundLimit = Number.parseInt(roundLimit.trim(), 10);
-      if (startingScore.trim()) body.startingScore = Number.parseInt(startingScore.trim(), 10);
+      if (parsedTarget !== null) body.targetScore = parsedTarget;
+      if (parsedLimit !== null) body.roundLimit = parsedLimit;
+      if (parsedStart !== null) body.startingScore = parsedStart;
     }
 
     if (isTeams) {
