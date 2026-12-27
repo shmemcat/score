@@ -105,6 +105,7 @@ export function Lobby() {
         setLoading(false);
       } catch (err) {
         if (codeRef.current !== requestCode) return;
+        if (seq < appliedLoadSeqRef.current) return;
         if (!silent && nonSilentSeq === nonSilentSeqRef.current) {
           setLoadError(
             err instanceof ApiError ? err.message : "Could not load this scoresheet.",
@@ -313,6 +314,9 @@ export function Lobby() {
       : "";
   const effectiveTeamId = lobby.columns.some((col) => col.id === selectedTeamId)
     ? selectedTeamId
+    : lobby.columns[0]?.id || "";
+  const effectiveOfflineTeamId = lobby.columns.some((c) => c.id === newOfflineTeamId)
+    ? newOfflineTeamId
     : lobby.columns[0]?.id || "";
   const hasOpenModal = Boolean(editingCell || manageOpen || finishConfirmOpen);
 
@@ -1074,7 +1078,7 @@ export function Lobby() {
                           lobby.code,
                           newOfflineName.trim(),
                           lobby.settings.scoringMode === "teams"
-                            ? newOfflineTeamId || lobby.columns[0]?.id
+                            ? effectiveOfflineTeamId || undefined
                             : undefined,
                         ),
                       () => setNewOfflineName(""),
@@ -1090,7 +1094,7 @@ export function Lobby() {
                   />
                   {lobby.settings.scoringMode === "teams" ? (
                     <select
-                      value={newOfflineTeamId || lobby.columns[0]?.id || ""}
+                      value={effectiveOfflineTeamId}
                       onChange={(e) => setNewOfflineTeamId(e.target.value)}
                       aria-label="Select team for offline player"
                     >

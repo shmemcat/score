@@ -7,7 +7,9 @@ import type { LobbyView } from "../types";
 
 const mockFetchLobby = vi.fn();
 const mockJoinLobby = vi.fn();
+const mockAddOfflinePlayer = vi.fn();
 const mockAddRound = vi.fn();
+const mockRemoveColumn = vi.fn();
 const mockSetRoundScore = vi.fn();
 const mockFinishLobby = vi.fn();
 const mockUpdateLobbySettings = vi.fn();
@@ -51,7 +53,9 @@ vi.mock("../lib/api", async () => {
     ...actual,
     fetchLobby: (...args: unknown[]) => mockFetchLobby(...args),
     joinLobby: (...args: unknown[]) => mockJoinLobby(...args),
+    addOfflinePlayer: (...args: unknown[]) => mockAddOfflinePlayer(...args),
     addRound: (...args: unknown[]) => mockAddRound(...args),
+    removeColumn: (...args: unknown[]) => mockRemoveColumn(...args),
     setRoundScore: (...args: unknown[]) => mockSetRoundScore(...args),
     finishLobby: (...args: unknown[]) => mockFinishLobby(...args),
     updateLobbySettings: (...args: unknown[]) => mockUpdateLobbySettings(...args),
@@ -395,5 +399,150 @@ describe("Lobby regressions", () => {
 
     await screen.findByRole("heading", { name: "Clear the Deck" });
     expect(screen.queryByText("Loading scoresheet…")).toBeNull();
+  });
+
+  it("ignores stale failed initial load(false) when a newer silent load(true) has already applied", async () => {
+    const rev2 = makeLobby({ revision: 2 });
+
+    let rejectInitial!: (reason?: unknown) => void;
+    let resolveSilent!: (value: LobbyView) => void;
+    const initialPromise = new Promise<LobbyView>((_resolve, reject) => {
+      rejectInitial = reject;
+    });
+    const silentPromise = new Promise<LobbyView>((resolve) => {
+      resolveSilent = resolve;
+    });
+
+    mockFetchLobby
+      .mockReturnValueOnce(initialPromise)
+      .mockReturnValueOnce(silentPromise);
+
+    socketEmitMock.mockImplementation((event: string, _payload: unknown, ack?: (res: { ok: boolean; revision: number }) => void) => {
+      if (event === "subscribe" && ack) {
+        ack({ ok: true, revision: 2 });
+      }
+    });
+
+    renderLobby();
+    expect(screen.getByText("Loading scoresheet…")).toBeTruthy();
+
+    // Socket connects and triggers silent load(true) before initial load(false) settles
+    await act(async () => {
+      socketHandlers.get("connect")?.();
+    });
+    expect(mockFetchLobby).toHaveBeenCalledTimes(2);
+
+    // Newer silent load(true) resolves first and renders the lobby
+    await act(async () => {
+      resolveSilent(rev2);
+      await silentPromise;
+    });
+    await screen.findByRole("heading", { name: "Clear the Deck" });
+    expect(screen.queryByText("Loading scoresheet…")).toBeNull();
+
+    // Older initial load(false) then rejects -> must NOT overwrite the loaded lobby with loadError
+    await act(async () => {
+      rejectInitial(new ApiError("Temporary fetch failure", 503));
+      await initialPromise.catch(() => {});
+    });
+
+    expect(screen.queryByRole("heading", { name: "Scoresheet not found" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "Clear the Deck" })).toBeTruthy();
+  });
+
+  it("submits visibly selected first team when adding an offline player after the previously selected team is removed", async () => {
+    const team1 = {
+      id: "team-1",
+      name: "Team 1",
+      color: "#c6a6b0",
+      members: [
+        { id: "m-1", name: "Alice", profileIcon: "user", offline: false, isHost: true, isYou: true, signedIn: false },
+      ],
+      total: 0,
+      rank: 1,
+      canEdit: true,
+    };
+    const team2 = {
+      id: "team-2",
+      name: "Team 2",
+      color: "#d2b477",
+      members: [],
+      total: 0,
+      rank: 1,
+      canEdit: true,
+    };
+    const team3 = {
+      id: "team-3",
+      name: "Team 3",
+      color: "#8eb29f",
+      members: [],
+      total: 0,
+      rank: 1,
+      canEdit: true,
+    };
+
+    const initialLobby = makeLobby({
+      revision: 1,
+      settings: { ...makeLobby().settings, scoringMode: "teams" },
+      columns: [team1, team2, team3],
+      me: { memberId: "m-1", name: "Alice", isHost: true, columnId: "team-1" },
+    });
+    const afterRemoveTeam3 = makeLobby({
+      revision: 2,
+      settings: { ...makeLobby().settings, scoringMode: "teams" },
+      columns: [team1, team2],
+      me: { memberId: "m-1", name: "Alice", isHost: true, columnId: "team-1" },
+    });
+    const afterAddOffline = makeLobby({
+      revision: 3,
+      settings: { ...makeLobby().settings, scoringMode: "teams" },
+      columns: [
+        {
+          ...team1,
+          members: [
+            ...team1.members,
+            { id: "m-2", name: "GuestPat", profileIcon: "user", offline: true, isHost: false, isYou: false, signedIn: false },
+          ],
+        },
+        team2,
+      ],
+      me: { memberId: "m-1", name: "Alice", isHost: true, columnId: "team-1" },
+    });
+
+    mockFetchLobby.mockResolvedValueOnce(initialLobby);
+    mockRemoveColumn.mockResolvedValueOnce(afterRemoveTeam3);
+    mockAddOfflinePlayer.mockResolvedValueOnce(afterAddOffline);
+
+    renderLobby();
+    await screen.findByRole("heading", { name: "Clear the Deck" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Manage" }));
+    const manageDialog = screen.getByRole("dialog", { name: "Manage lobby" });
+
+    // Select Team 3 in the offline player team dropdown
+    const teamSelect = within(manageDialog).getByLabelText("Select team for offline player") as HTMLSelectElement;
+    fireEvent.change(teamSelect, { target: { value: "team-3" } });
+    expect(teamSelect.value).toBe("team-3");
+
+    // Remove Team 3 in the same Manage modal (Remove buttons exist for Team 2 and Team 3)
+    const removeButtons = within(manageDialog).getAllByRole("button", { name: "Remove" });
+    fireEvent.click(removeButtons[1]);
+
+    await waitFor(() => {
+      expect(mockRemoveColumn).toHaveBeenCalledWith("1234", "team-3");
+      expect(within(manageDialog).getAllByRole("button", { name: "Remove" })).toHaveLength(1);
+    });
+
+    // Dropdown falls back cleanly to Team 1 and submits Team 1
+    expect(teamSelect.value).toBe("team-1");
+
+    fireEvent.change(within(manageDialog).getByPlaceholderText("Player name"), {
+      target: { value: "GuestPat" },
+    });
+    fireEvent.click(within(manageDialog).getByRole("button", { name: "Add" }));
+
+    await waitFor(() => {
+      expect(mockAddOfflinePlayer).toHaveBeenCalledWith("1234", "GuestPat", "team-1");
+    });
   });
 });
