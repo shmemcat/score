@@ -874,3 +874,198 @@ def test_remote_accounts_profiles_cookie_scope_and_g_cache(tmp_path):
     }
     with pytest.raises(AccountsUnavailable):
         remote.public_profiles([1, 2])
+
+
+def test_engineio_cap_default_namespace_rejection_and_eio_cleanup(tmp_path):
+    import json
+
+    accounts = FakeAccounts()
+    accounts.register("alice", AccountIdentity(1, "Alice", "cat", True))
+    accounts.register("unverified", AccountIdentity(3, "Newbie", "user", False))
+
+    app = create_app(
+        {
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{(tmp_path / 'eio.sqlite').as_posix()}",
+            "TESTING": True,
+            "ENABLE_COMPACTION": False,
+            "MAX_SOCKET_CONNECTIONS": 2,
+            "GAME_ACCOUNT_TOKENS": {"score": "s" * 40},
+        },
+        accounts=accounts,
+    )
+    client = app.test_client()
+    socketio = app.extensions["socketio"]
+    eio = socketio.server.eio
+    active_sids = app.extensions["active_sids"]
+
+    assert socketio.server.namespaces == ["/score"]
+
+    def eio_handshake(headers=None):
+        res = client.get("/score/socket.io/?EIO=4&transport=polling", headers=headers or {})
+        if res.status_code != 200:
+            return res, None
+        body = res.get_data(as_text=True)
+        assert body.startswith("0")
+        return res, json.loads(body[1:])["sid"]
+
+    # 1. Default `/` namespace is rejected via SocketIO test_client and raw Engine.IO,
+    #    closing the underlying Engine.IO session and leaving eio.sockets empty.
+    default_tc = socketio.test_client(app, namespace="/")
+    assert not default_tc.is_connected("/")
+    assert len(active_sids) == 0
+
+    res, sid_default = eio_handshake()
+    assert res.status_code == 200
+    assert sid_default in eio.sockets
+    post_default = client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid_default}",
+        data="40",
+    )
+    assert post_default.status_code == 200
+    assert sid_default not in eio.sockets
+    assert len(eio.sockets) == 0
+    assert len(active_sids) == 0
+    # Reusing the closed Engine.IO session is rejected immediately
+    assert client.get(f"/score/socket.io/?EIO=4&transport=polling&sid={sid_default}").status_code == 400
+
+    # 1b. Batched polling POST (`40\x1e40/score,`): Packet 1 rejects `/` and closes eio_sid;
+    #     Packet 2 must be ignored cleanly without KeyError or leaking a zombie `/score` sid.
+    res, sid_batched = eio_handshake(headers=account_headers("alice"))
+    assert res.status_code == 200
+    assert sid_batched in eio.sockets
+    post_batched = client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid_batched}",
+        data="40\x1e40/score,",
+        headers=account_headers("alice"),
+    )
+    assert post_batched.status_code == 200
+    assert sid_batched not in eio.sockets
+    assert sid_batched not in socketio.server.environ
+    assert socketio.server.manager.sid_from_eio_sid(sid_batched, "/") is None
+    assert socketio.server.manager.sid_from_eio_sid(sid_batched, "/score") is None
+    assert len(eio.sockets) == 0
+    assert len(active_sids) == 0
+
+    # 2. Rejected `/score` connect (unverified user, accounts outage, and cap) closes eio.sockets.
+    res, sid_unverified = eio_handshake(headers=account_headers("unverified"))
+    assert res.status_code == 200
+    assert sid_unverified in eio.sockets
+    client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid_unverified}",
+        data="40/score,",
+        headers=account_headers("unverified"),
+    )
+    assert sid_unverified not in eio.sockets
+    assert len(eio.sockets) == 0
+    assert len(active_sids) == 0
+
+    accounts.unavailable = True
+    res, sid_outage = eio_handshake(headers=account_headers("alice"))
+    assert res.status_code == 200
+    client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid_outage}",
+        data="40/score,",
+        headers=account_headers("alice"),
+    )
+    accounts.unavailable = False
+    assert sid_outage not in eio.sockets
+    assert len(eio.sockets) == 0
+    assert len(active_sids) == 0
+
+    # Cap rejection inside `/score` connect also closes the underlying Engine.IO session
+    app.config["MAX_SOCKET_CONNECTIONS"] = 1
+    res, sid_cap_holder = eio_handshake()
+    assert res.status_code == 200
+    client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid_cap_holder}",
+        data="40/score,",
+    )
+    assert len(active_sids) == 1
+    assert len(eio.sockets) == 1
+    # Temporarily raise Engine.IO cap to 2, lower back to 1 after handshake, then try `/score`
+    app.config["MAX_SOCKET_CONNECTIONS"] = 2
+    res, sid_cap_rejected = eio_handshake()
+    assert res.status_code == 200
+    assert len(eio.sockets) == 2
+    app.config["MAX_SOCKET_CONNECTIONS"] = 1
+    client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid_cap_rejected}",
+        data="40/score,",
+    )
+    assert sid_cap_rejected not in eio.sockets
+    assert len(eio.sockets) == 1
+    assert len(active_sids) == 1
+
+    # Close holder via Engine.IO CLOSE packet `1`
+    client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid_cap_holder}",
+        data="1",
+    )
+    assert sid_cap_holder not in eio.sockets
+    assert len(eio.sockets) == 0
+    assert len(active_sids) == 0
+    app.config["MAX_SOCKET_CONNECTIONS"] = 2
+
+    # 3. Raw Engine.IO handshakes (polling and websocket) are capped at MAX_SOCKET_CONNECTIONS
+    #    with HTTP 503 BEFORE allocating an Engine.IO session.
+    res1, sid1 = eio_handshake(headers=account_headers("alice"))
+    res2, sid2 = eio_handshake()
+    assert res1.status_code == 200
+    assert res2.status_code == 200
+    assert len(eio.sockets) == 2
+
+    res3, sid3 = eio_handshake()
+    assert res3.status_code == 503
+    assert sid3 is None
+    assert res3.get_json()["code"] == "MAX_SOCKET_CONNECTIONS"
+    assert len(eio.sockets) == 2
+
+    ws_excess = client.get(
+        "/score/socket.io/?EIO=4&transport=websocket",
+        headers={"Upgrade": "websocket", "Connection": "Upgrade"},
+    )
+    assert ws_excess.status_code == 503
+    assert ws_excess.get_json()["code"] == "MAX_SOCKET_CONNECTIONS"
+    assert len(eio.sockets) == 2
+
+    # Rejecting sid2 on `/` frees its Engine.IO slot immediately
+    client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid2}",
+        data="40",
+    )
+    assert sid2 not in eio.sockets
+    assert len(eio.sockets) == 1
+
+    # 4. Connecting sid1 validly to `/score`, then sending rejected `40` on `/` on the SAME
+    #    Engine.IO session keeps `/score` and sid1 open; then delete-user closes sid1 cleanly.
+    client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid1}",
+        data="40/score,",
+        headers=account_headers("alice"),
+    )
+    assert sid1 in eio.sockets
+    assert len(active_sids) == 1
+
+    client.post(
+        f"/score/socket.io/?EIO=4&transport=polling&sid={sid1}",
+        data="40",
+        headers=account_headers("alice"),
+    )
+    assert sid1 in eio.sockets
+    assert len(active_sids) == 1
+    assert socketio.server.manager.sid_from_eio_sid(sid1, "/") is None
+    assert socketio.server.manager.sid_from_eio_sid(sid1, "/score") is not None
+
+    del_res = client.post(
+        "/_internal/games/v1/score/delete-user",
+        json={"user_id": 1, "request_id": "c" * 32},
+        headers={
+            "Authorization": "Bearer " + ("s" * 40),
+            "X-Cards-Service": "accounts",
+        },
+    )
+    assert del_res.status_code == 200
+    assert sid1 not in eio.sockets
+    assert len(eio.sockets) == 0
+    assert len(active_sids) == 0
+    assert sid1 not in socketio.server.environ

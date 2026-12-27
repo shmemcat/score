@@ -173,6 +173,7 @@ def create_app(config=None, *, accounts=None):
         app,
         path="/score/socket.io",
         async_mode="threading",
+        namespaces=["/score"],
         cors_allowed_origins=sorted(_allowed_origins_set(app)),
         logger=False,
         engineio_logger=False,
@@ -181,12 +182,123 @@ def create_app(config=None, *, accounts=None):
 
     room_lock = threading.RLock()
     app.extensions["room_lock"] = room_lock
+    eio_lock = threading.Lock()
+    pending_eio_handshakes: set[object] = set()
+    eio_handshake_local = threading.local()
     create_buckets: dict[str, deque[float]] = {}
     active_sids: set[str] = set()
     app.extensions["active_sids"] = active_sids
     sid_principals: dict[str, str] = {}
     stop_compaction = threading.Event()
     app.extensions["score.stop_compaction"] = stop_compaction
+
+    eio = socketio.server.eio
+
+    def _prune_closed_eio_sockets() -> int:
+        open_count = 0
+        for existing_sid, sock in list(eio.sockets.items()):
+            if getattr(sock, "closed", False):
+                eio.sockets.pop(existing_sid, None)
+            else:
+                open_count += 1
+        return open_count
+
+    def _eio_has_connected_namespace(
+        eio_sid: str, *, exclude_pre_connect_ns: str | None = None
+    ) -> bool:
+        manager = socketio.server.manager
+        for ns in list(manager.get_namespaces()):
+            ns_sid = manager.sid_from_eio_sid(eio_sid, ns)
+            if ns_sid is None:
+                continue
+            if manager.is_connected(ns_sid, ns):
+                return True
+            if ns != exclude_pre_connect_ns and manager.is_pre_connected(ns_sid, ns):
+                return True
+        return False
+
+    def _close_eio_session(eio_sid: str) -> None:
+        if not eio_sid:
+            return
+        with eio_lock:
+            sock = eio.sockets.pop(eio_sid, None)
+        if sock is not None:
+            try:
+                sock.close(wait=False, reason=eio.reason.SERVER_DISCONNECT)
+            except Exception:
+                pass
+        socketio.server.environ.pop(eio_sid, None)
+
+    original_eio_connect = socketio.server._handle_eio_connect
+
+    def _wrapped_eio_connect(eio_sid, environ):
+        token = getattr(eio_handshake_local, "token", None)
+        if token is not None:
+            with eio_lock:
+                pending_eio_handshakes.discard(token)
+            eio_handshake_local.token = None
+        return original_eio_connect(eio_sid, environ)
+
+    eio.on("connect", _wrapped_eio_connect)
+
+    original_eio_disconnect = socketio.server._handle_eio_disconnect
+
+    def _wrapped_eio_disconnect(eio_sid, reason):
+        try:
+            return original_eio_disconnect(eio_sid, reason)
+        finally:
+            with eio_lock:
+                eio.sockets.pop(eio_sid, None)
+
+    eio.on("disconnect", _wrapped_eio_disconnect)
+
+    original_eio_handle_connect = eio._handle_connect
+
+    def _capped_eio_handle_connect(environ, start_response, transport):
+        token = object()
+        with eio_lock:
+            max_sockets = max(1, int(app.config["MAX_SOCKET_CONNECTIONS"]))
+            if _prune_closed_eio_sockets() + len(pending_eio_handshakes) >= max_sockets:
+                return {
+                    "status": "503 SERVICE UNAVAILABLE",
+                    "headers": [
+                        ("Content-Type", "application/json"),
+                        ("Cache-Control", "no-store"),
+                    ],
+                    "response": json.dumps(
+                        {
+                            "error": "Too many active real-time connections.",
+                            "code": "MAX_SOCKET_CONNECTIONS",
+                        }
+                    ).encode("utf-8"),
+                }
+            pending_eio_handshakes.add(token)
+            eio_handshake_local.token = token
+        try:
+            return original_eio_handle_connect(environ, start_response, transport)
+        finally:
+            with eio_lock:
+                pending_eio_handshakes.discard(token)
+            if getattr(eio_handshake_local, "token", None) is token:
+                eio_handshake_local.token = None
+
+    eio._handle_connect = _capped_eio_handle_connect
+
+    original_sio_handle_connect = socketio.server._handle_connect
+
+    def _wrapped_sio_handle_connect(eio_sid, namespace, data):
+        if eio_sid not in socketio.server.environ:
+            return
+        target_ns = namespace or "/"
+        try:
+            return original_sio_handle_connect(eio_sid, namespace, data)
+        finally:
+            if not _eio_has_connected_namespace(
+                eio_sid, exclude_pre_connect_ns=target_ns
+            ):
+                _close_eio_session(eio_sid)
+
+    socketio.server._handle_connect = _wrapped_sio_handle_connect
 
     def get_accounts():
         return app.extensions["accounts"]
@@ -231,6 +343,7 @@ def create_app(config=None, *, accounts=None):
         with room_lock:
             sids = [sid for sid, p in sid_principals.items() if p == principal]
         for sid in sids:
+            eio_sid = socketio.server.manager.eio_sid_from_sid(sid, "/score")
             try:
                 socketio.server.disconnect(sid, namespace="/score")
             except Exception:
@@ -239,6 +352,8 @@ def create_app(config=None, *, accounts=None):
                 with room_lock:
                     active_sids.discard(sid)
                     sid_principals.pop(sid, None)
+            if eio_sid and not _eio_has_connected_namespace(eio_sid):
+                _close_eio_session(eio_sid)
 
     register_cleanup(app, room_lock, announce, disconnect_principal)
 
@@ -749,6 +864,10 @@ def create_app(config=None, *, accounts=None):
         )
 
     # Socket.IO handlers for real-time updates
+    @socketio.on("connect", namespace="/")
+    def on_default_namespace_connect():
+        raise ConnectionRefusedError("Namespace not supported.")
+
     @socketio.on("connect", namespace="/score")
     def on_connect():
         sid = request.sid
