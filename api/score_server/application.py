@@ -17,6 +17,7 @@ from flask import Flask, jsonify, request
 from flask_socketio import ConnectionRefusedError, SocketIO, join_room, leave_room
 from sqlalchemy.engine import make_url
 from werkzeug.middleware.proxy_fix import ProxyFix
+from wsproto.utilities import ProtocolError as WebSocketProtocolError
 
 from . import engine
 from .account_cleanup import register_cleanup
@@ -237,6 +238,7 @@ def create_app(config=None, *, accounts=None):
             with eio_lock:
                 pending_eio_handshakes.discard(token)
             eio_handshake_local.token = None
+            eio_handshake_local.eio_sid = eio_sid
         return original_eio_connect(eio_sid, environ)
 
     eio.on("connect", _wrapped_eio_connect)
@@ -252,9 +254,28 @@ def create_app(config=None, *, accounts=None):
 
     eio.on("disconnect", _wrapped_eio_disconnect)
 
+    def _bad_websocket_request(message: str = "Invalid websocket upgrade"):
+        bad = eio._bad_request(message)
+        bad["headers"] = [
+            *bad["headers"],
+            ("Cache-Control", "no-store"),
+            ("X-Content-Type-Options", "nosniff"),
+        ]
+        return bad
+
+    def _has_websocket_upgrade_headers(environ) -> bool:
+        upgrade = (environ.get("HTTP_UPGRADE") or "").strip().lower()
+        connections = [
+            part.strip().lower()
+            for part in (environ.get("HTTP_CONNECTION") or "").split(",")
+        ]
+        return upgrade == "websocket" and "upgrade" in connections
+
     original_eio_handle_connect = eio._handle_connect
 
     def _capped_eio_handle_connect(environ, start_response, transport):
+        if transport == "websocket" and not _has_websocket_upgrade_headers(environ):
+            return _bad_websocket_request()
         token = object()
         with eio_lock:
             max_sockets = max(1, int(app.config["MAX_SOCKET_CONNECTIONS"]))
@@ -274,13 +295,33 @@ def create_app(config=None, *, accounts=None):
                 }
             pending_eio_handshakes.add(token)
             eio_handshake_local.token = token
+            eio_handshake_local.eio_sid = None
+        failed = False
         try:
             return original_eio_handle_connect(environ, start_response, transport)
+        except WebSocketProtocolError:
+            failed = True
+            if transport == "websocket":
+                return _bad_websocket_request()
+            raise
+        except BaseException:
+            failed = True
+            raise
         finally:
+            eio_sid = getattr(eio_handshake_local, "eio_sid", None)
+            eio_handshake_local.eio_sid = None
             with eio_lock:
                 pending_eio_handshakes.discard(token)
             if getattr(eio_handshake_local, "token", None) is token:
                 eio_handshake_local.token = None
+            if eio_sid is not None and (transport == "websocket" or failed):
+                with eio_lock:
+                    still_present = (
+                        eio_sid in eio.sockets
+                        or eio_sid in socketio.server.environ
+                    )
+                if still_present:
+                    _close_eio_session(eio_sid)
 
     eio._handle_connect = _capped_eio_handle_connect
 

@@ -1069,3 +1069,131 @@ def test_engineio_cap_default_namespace_rejection_and_eio_cleanup(tmp_path):
     assert len(eio.sockets) == 0
     assert len(active_sids) == 0
     assert sid1 not in socketio.server.environ
+
+
+def test_malformed_websocket_upgrade_returns_400_and_never_leaks_eio_sessions(tmp_path):
+    import http.client
+    import threading
+    import time
+
+    import simple_websocket
+    from werkzeug.serving import make_server
+
+    app = create_app(
+        {
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{(tmp_path / 'ws_malformed.sqlite').as_posix()}",
+            "TESTING": True,
+            "ENABLE_COMPACTION": False,
+            "MAX_SOCKET_CONNECTIONS": 2,
+        }
+    )
+    socketio = app.extensions["socketio"]
+    sio = socketio.server
+    eio = sio.eio
+    active_sids = app.extensions["active_sids"]
+
+    ws_path = "/score/socket.io/?EIO=4&transport=websocket"
+    polling_path = "/score/socket.io/?EIO=4&transport=polling"
+
+    def raw_get(port: int, path: str, headers: dict[str, str]):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            return resp.status, body
+        finally:
+            conn.close()
+
+    def wait_for(predicate, timeout: float = 2.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.02)
+        return predicate()
+
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    ws_url = f"ws://127.0.0.1:{port}{ws_path}"
+
+    try:
+        # 1. WSGI test_client: missing or non-upgrade Connection header returns HTTP 400
+        #    and leaves eio.sockets and socketio.server.environ empty.
+        wsgi_client = app.test_client()
+        for headers in (
+            {"Upgrade": "websocket"},
+            {"Upgrade": "websocket", "Connection": "keep-alive"},
+        ):
+            resp = wsgi_client.get(ws_path, headers=headers)
+            assert resp.status_code == 400
+            assert len(eio.sockets) == 0
+            assert len(sio.environ) == 0
+            assert len(active_sids) == 0
+
+        # 2. Live make_server: repeated malformed upgrades missing Connection: Upgrade return 400
+        #    and do not leak Engine.IO sessions against MAX_SOCKET_CONNECTIONS=2.
+        for headers in (
+            {"Upgrade": "websocket"},
+            {"Upgrade": "websocket", "Connection": "keep-alive"},
+            {"Upgrade": "websocket", "Connection": "close"},
+        ):
+            status, _body = raw_get(port, ws_path, headers)
+            assert status == 400
+            assert len(eio.sockets) == 0
+            assert len(sio.environ) == 0
+            assert len(active_sids) == 0
+
+        # 3. Live make_server: Connection: Upgrade + Upgrade: websocket without valid
+        #    Sec-WebSocket-Key / Sec-WebSocket-Version return 400 (not 500) and close any
+        #    newly created Engine.IO session immediately.
+        for headers in (
+            {"Upgrade": "websocket", "Connection": "Upgrade"},
+            {"Upgrade": "websocket", "Connection": "keep-alive, Upgrade", "Sec-WebSocket-Version": "13"},
+            {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="},
+            {
+                "Upgrade": "websocket",
+                "Connection": "Upgrade",
+                "Sec-WebSocket-Version": "99",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            },
+        ):
+            status, _body = raw_get(port, ws_path, headers)
+            assert status == 400
+            assert len(eio.sockets) == 0
+            assert len(sio.environ) == 0
+            assert len(active_sids) == 0
+
+        # 4. Subsequent legitimate polling and WebSocket connects both succeed under MAX_SOCKET_CONNECTIONS=2.
+        poll_status, poll_body = raw_get(port, polling_path, {})
+        assert poll_status == 200
+        assert poll_body.startswith(b"0")
+        assert len(eio.sockets) == 1
+
+        ws_client = simple_websocket.Client.connect(ws_url)
+        try:
+            open_pkt = ws_client.receive(timeout=2)
+            assert open_pkt.startswith("0")
+            ws_client.send("40/score,")
+            connect_pkt = ws_client.receive(timeout=2)
+            assert connect_pkt.startswith("40/score,")
+            assert len(eio.sockets) == 2
+            assert len(active_sids) == 1
+        finally:
+            if ws_client.connected:
+                ws_client.close()
+        assert wait_for(lambda: len(eio.sockets) == 1 and len(active_sids) == 0)
+    finally:
+        for sock in list(eio.sockets.values()):
+            try:
+                sock.close(wait=False)
+            except Exception:
+                pass
+        eio.sockets.clear()
+        sio.environ.clear()
+        eio.shutdown()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
