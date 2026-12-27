@@ -72,6 +72,8 @@ export function Lobby() {
   const [renameDraft, setRenameDraft] = useState("");
 
   const revisionRef = useRef<number>(0);
+  const sheetScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevRoundCountRef = useRef<number>(0);
 
   const load = useCallback(
     async (silent = false) => {
@@ -98,6 +100,15 @@ export function Lobby() {
   useEffect(() => {
     void load(false);
   }, [load, user]);
+
+  // Keep newest round scrolled into view when rounds are added
+  useEffect(() => {
+    const count = lobby?.rounds.length ?? 0;
+    if (count > prevRoundCountRef.current && sheetScrollRef.current) {
+      sheetScrollRef.current.scrollLeft = sheetScrollRef.current.scrollWidth;
+    }
+    prevRoundCountRef.current = count;
+  }, [lobby?.rounds.length]);
 
   // Real-time Socket.IO subscription
   useEffect(() => {
@@ -472,127 +483,156 @@ export function Lobby() {
         </div>
       ) : null}
 
-      {/* Main Scoresheet: Grid View */}
+      {/* Main Scoresheet: Grid View (Design 1 — Transposed Ledger with Sticky Left Column) */}
       {!isClosed && viewMode === "grid" ? (
         <section className="sheet-card" aria-label="Round-by-round scoresheet">
-          <div className="sheet-scroll">
-            <table className="scoresheet-table">
+          <div className="sheet-scroll" ref={sheetScrollRef}>
+            <table className="ledger-table">
               <thead>
                 <tr>
-                  <th className="round-col-head">{lobby.settings.roundLabel}</th>
-                  {lobby.columns.map((col) => (
-                    <th key={col.id} className="player-col-head">
-                      <div
-                        className="col-head-inner"
-                        style={{ borderTopColor: col.color }}
+                  <th scope="col" className="ledger-sticky-col ledger-corner">
+                    <span>{lobby.settings.scoringMode === "teams" ? "Team" : "Player"}</span>
+                    <span>Total</span>
+                  </th>
+                  {lobby.rounds.map((round, idx) => {
+                    const isLatest = idx === lobby.rounds.length - 1;
+                    return (
+                      <th
+                        key={round.number}
+                        scope="col"
+                        className={`ledger-round-head${isLatest ? " is-latest" : ""}`}
                       >
-                        <div className="col-head-top">
-                          <span className={`rank-pill${col.rank === 1 ? " is-first" : ""}`}>
-                            {rankBadge(col.rank)}
-                          </span>
-                          {col.members.length === 1 && col.members[0].signedIn ? (
-                            <span className="col-avatar">
-                              <ProfileIcon icon={col.members[0].profileIcon} size={14} />
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="col-name" title={col.name}>
-                          {col.name}
-                        </div>
-                        {lobby.settings.scoringMode === "teams" && col.members.length > 0 ? (
-                          <div className="col-submembers">
-                            {col.members.map((m) => m.name).join(" · ")}
-                          </div>
-                        ) : null}
-                        <div className="col-total">{col.total.toLocaleString()}</div>
-                        {lobby.preset === "hand_and_foot" ? (
-                          <div className="hf-badges">
-                            <span className="meld-pill">Meld {col.openingMeld ?? 50}</span>
-                            {col.catchUpDraw ? (
-                              <span className="catchup-pill">+1 draw</span>
-                            ) : null}
-                          </div>
-                        ) : null}
-                      </div>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {lobby.rounds.map((round) => (
-                  <React.Fragment key={round.number}>
-                    <tr>
-                      <th scope="row" className="round-row-head">
                         <span className="round-num">
                           {lobby.settings.roundLabel === "Hole"
                             ? `H${round.number}`
-                            : `R${round.number}`}
+                            : lobby.settings.roundLabel === "Hand"
+                              ? `H${round.number}`
+                              : `R${round.number}`}
                         </span>
                         {round.passDirection ? (
                           <span className="round-sub">{round.passDirection}</span>
                         ) : null}
+                        {round.warning ? (
+                          <span className="round-warn-dot" title={round.warning} aria-label={round.warning}>
+                            ⚠
+                          </span>
+                        ) : null}
                       </th>
-                      {lobby.columns.map((col) => {
-                        const entry = round.scores[col.id];
-                        const editable = isActive && col.canEdit;
-                        return (
-                          <td key={col.id} className="score-cell">
-                            <button
-                              type="button"
-                              className={`score-cell-btn${entry ? " has-value" : ""}${
-                                entry?.golfSetPenalty ? " is-penalized" : ""
-                              }${entry?.shotMoon ? " is-moon" : ""}`}
-                              disabled={!editable}
-                              onClick={() =>
-                                setEditingCell({
-                                  roundNumber: round.number,
-                                  column: col,
-                                  existing: entry,
-                                })
-                              }
-                              aria-label={`${col.name}, ${lobby.settings.roundLabel} ${round.number}: ${
-                                entry ? entry.value : "empty"
-                              }`}
-                            >
-                              <span className="cell-val">
-                                {entry ? entry.value.toLocaleString() : "—"}
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {lobby.columns.map((col) => (
+                  <tr key={col.id}>
+                    <th
+                      scope="row"
+                      className="ledger-sticky-col ledger-player-cell"
+                      style={{ borderLeftColor: col.color }}
+                    >
+                      <div className="ledger-player-inner">
+                        <div className="ledger-player-meta">
+                          <div className="ledger-player-name-row">
+                            <span className="col-name" title={col.name}>
+                              {col.name}
+                            </span>
+                            {col.members.length === 1 && col.members[0].signedIn ? (
+                              <span className="col-avatar">
+                                <ProfileIcon icon={col.members[0].profileIcon} size={13} />
                               </span>
-                              {lobby.preset === "golf" && entry?.wentOut ? (
-                                <span
-                                  className={`cell-tag${
-                                    entry.golfSetPenalty ? " tag-penalty" : " tag-out"
-                                  }`}
-                                >
-                                  {entry.golfSetPenalty ? "Out +10" : "Out"}
-                                </span>
-                              ) : null}
-                              {lobby.preset === "hand_and_foot" && entry ? (
-                                <span className="cell-sub">
-                                  {(entry.baseScore ?? 0).toLocaleString()} +{" "}
-                                  {(entry.cardScore ?? 0).toLocaleString()}
-                                  {entry.wentOut ? " +100" : ""}
-                                </span>
-                              ) : null}
-                              {lobby.preset === "hearts" && entry?.shotMoon ? (
-                                <span className="cell-tag tag-moon">Moon</span>
-                              ) : null}
-                            </button>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                    {round.warning ? (
-                      <tr className="round-warning-row">
-                        <td colSpan={lobby.columns.length + 1}>
-                          <span className="round-warning-text">⚠ {round.warning}</span>
+                            ) : null}
+                          </div>
+                          {lobby.settings.scoringMode === "teams" && col.members.length > 0 ? (
+                            <div className="col-submembers" title={col.members.map((m) => m.name).join(" · ")}>
+                              {col.members.map((m) => m.name).join(" · ")}
+                            </div>
+                          ) : null}
+                          <div className="ledger-player-tags">
+                            <span className={`ledger-rank${col.rank === 1 ? " is-first" : ""}`}>
+                              {col.rank === 1 ? `★ ${rankBadge(col.rank)}` : `#${col.rank}`}
+                            </span>
+                            {lobby.preset === "hand_and_foot" ? (
+                              <>
+                                <span className="meld-pill">Meld {col.openingMeld ?? 50}</span>
+                                {col.catchUpDraw ? (
+                                  <span className="catchup-pill">+1 draw</span>
+                                ) : null}
+                              </>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="ledger-total">{col.total.toLocaleString()}</div>
+                      </div>
+                    </th>
+                    {lobby.rounds.map((round, idx) => {
+                      const entry = round.scores[col.id];
+                      const editable = isActive && col.canEdit;
+                      const isLatest = idx === lobby.rounds.length - 1;
+                      return (
+                        <td
+                          key={round.number}
+                          className={`score-cell${isLatest ? " is-latest" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className={`score-cell-btn${entry ? " has-value" : ""}${
+                              entry?.golfSetPenalty ? " is-penalized" : ""
+                            }${entry?.shotMoon ? " is-moon" : ""}`}
+                            disabled={!editable}
+                            onClick={() =>
+                              setEditingCell({
+                                roundNumber: round.number,
+                                column: col,
+                                existing: entry,
+                              })
+                            }
+                            aria-label={`${col.name}, ${lobby.settings.roundLabel} ${round.number}: ${
+                              entry ? entry.value : "empty"
+                            }`}
+                          >
+                            <span className="cell-val">
+                              {entry ? entry.value.toLocaleString() : "—"}
+                            </span>
+                            {lobby.preset === "golf" && entry?.wentOut ? (
+                              <span
+                                className={`cell-tag${
+                                  entry.golfSetPenalty ? " tag-penalty" : " tag-out"
+                                }`}
+                              >
+                                {entry.golfSetPenalty ? "Out +10" : "Out"}
+                              </span>
+                            ) : null}
+                            {lobby.preset === "hand_and_foot" && entry ? (
+                              <span className="cell-sub">
+                                {(entry.baseScore ?? 0).toLocaleString()}+
+                                {(entry.cardScore ?? 0).toLocaleString()}
+                                {entry.wentOut ? "+100" : ""}
+                              </span>
+                            ) : null}
+                            {lobby.preset === "hearts" && entry?.shotMoon ? (
+                              <span className="cell-tag tag-moon">Moon</span>
+                            ) : null}
+                          </button>
                         </td>
-                      </tr>
-                    ) : null}
-                  </React.Fragment>
+                      );
+                    })}
+                  </tr>
                 ))}
               </tbody>
             </table>
           </div>
+
+          {lobby.rounds.some((r) => r.warning) ? (
+            <div className="ledger-warnings">
+              {lobby.rounds
+                .filter((r) => r.warning)
+                .map((r) => (
+                  <div key={r.number} className="round-warning-text">
+                    ⚠ {lobby.settings.roundLabel} {r.number}: {r.warning}
+                  </div>
+                ))}
+            </div>
+          ) : null}
 
           {isActive && lobby.me ? (
             <div className="sheet-footer">

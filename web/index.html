@@ -3,18 +3,66 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#191b22" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Score" />
+    <meta
+      name="description"
+      content="Live scoresheets for Hearts, Hand &amp; Foot, Golf, Clear the Deck, and custom games."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=tally-transparent" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <title>Score · shmem.dev</title>
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Score" />
+    <meta property="og:site_name" content="Score" />
+    <meta property="og:url" content="https://score.shmem.dev/" />
+    <meta
+      property="og:description"
+      content="Live scoresheets for Hearts, Hand &amp; Foot, Golf, Clear the Deck, and custom games."
+    />
+    <meta property="og:image" content="https://score.shmem.dev/images/og-image.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="Score in ivory over a muted rose tally mark on a dark background."
+    />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Score" />
+    <meta
+      name="twitter:description"
+      content="Live scoresheets for Hearts, Hand &amp; Foot, Golf, Clear the Deck, and custom games."
+    />
+    <meta name="twitter:image" content="https://score.shmem.dev/images/og-image.png" />
+    <meta
+      name="twitter:image:alt"
+      content="Score in ivory over a muted rose tally mark on a dark background."
+    />
+
     <script>
       (function () {
+        var theme = "dark";
         try {
           var saved = localStorage.getItem("cards-theme") || localStorage.getItem("theme");
           if (saved === "light" || saved === "dark") {
-            document.documentElement.dataset.theme = saved;
-          } else {
-            document.documentElement.dataset.theme = "dark";
+            theme = saved;
           }
         } catch (e) {
-          document.documentElement.dataset.theme = "dark";
+          theme = "dark";
+        }
+        document.documentElement.dataset.theme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+          meta.setAttribute("content", theme === "light" ? "#f7f3ee" : "#191b22");
         }
       })();
     </script>

@@ -160,7 +160,7 @@ select:focus-visible {
 
 /* Site shell & Cards header */
 .site-shell {
-  width: min(100% - 32px, 1080px);
+  width: calc(100% - 80px);
   min-height: 100svh;
   margin-inline: auto;
   display: flex;
@@ -538,65 +538,6 @@ select:focus-visible {
   color: var(--muted);
 }
 
-/* Presets grid */
-.preset-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
-  gap: 12px;
-}
-
-.preset-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 16px;
-  border-radius: 14px;
-  background: var(--surface);
-  border: 2px solid var(--line);
-  text-align: left;
-}
-
-.preset-card:hover {
-  border-color: var(--accent);
-}
-
-.preset-card.is-selected {
-  border-color: var(--selected-border);
-  background: var(--selected-bg);
-  box-shadow: var(--shadow);
-}
-
-.preset-card-head {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.preset-card strong {
-  font-family: "Bitter", Georgia, serif;
-  font-size: 17px;
-  color: var(--bold-text);
-}
-
-.preset-card p {
-  font-size: 13px;
-  color: var(--muted);
-  line-height: 1.4;
-}
-
-.lock-badge {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--surface-soft);
-  border: 1px solid var(--line);
-  color: var(--gold);
-}
-
 /* Create panel */
 .create-panel {
   background: var(--surface);
@@ -608,18 +549,113 @@ select:focus-visible {
   gap: 18px;
 }
 
-.create-panel-head {
+.preset-picker {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.rule-summary {
-  font-size: 14px;
-  color: var(--gold);
-  font-weight: 600;
+.preset-picker-anchor {
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+}
+
+.preset-picker-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  background: var(--surface-soft);
+  color: var(--bold-text);
+  text-align: left;
+  transition: border-color 140ms ease;
+}
+
+.preset-picker-trigger:hover,
+.preset-picker-trigger.is-open {
+  border-color: var(--selected-border);
+}
+
+.preset-picker-value {
+  font-family: "Bitter", Georgia, serif;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--bold-text);
+}
+
+.preset-picker-chevron {
+  color: var(--muted);
+  flex-shrink: 0;
+  transition: transform 160ms ease;
+}
+
+.preset-picker-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.preset-picker-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 25;
+  background: var(--surface-elevated);
+  border: 1.5px solid var(--selected-border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.preset-picker-option {
+  width: 100%;
+  padding: 12px 14px;
+  background: transparent;
+  border: none;
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  color: var(--bold-text);
+}
+
+.preset-picker-option:first-child {
+  border-top: none;
+}
+
+.preset-picker-option:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.preset-picker-option.is-selected {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.preset-picker-option strong {
+  font-family: "Bitter", Georgia, serif;
+  font-size: 15px;
+  color: var(--bold-text);
+}
+
+.preset-picker-rule {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.preset-picker-desc {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--muted);
 }
 
 .form-grid {
@@ -922,7 +958,7 @@ select:focus-visible {
   border: 1px solid var(--line);
 }
 
-/* Round Grid Scoresheet */
+/* Round Grid Scoresheet (Design 1 — Transposed Ledger with Sticky Left Column) */
 .sheet-card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -933,58 +969,137 @@ select:focus-visible {
 
 .sheet-scroll {
   overflow-x: auto;
-}
-
-.scoresheet-table {
+  -webkit-overflow-scrolling: touch;
   width: 100%;
-  border-collapse: collapse;
-  min-width: 420px;
 }
 
-.scoresheet-table th,
-.scoresheet-table td {
+.ledger-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.ledger-table th,
+.ledger-table td {
   border-bottom: 1px solid var(--line);
   border-right: 1px solid var(--line);
   padding: 0;
 }
 
-.scoresheet-table th:last-child,
-.scoresheet-table td:last-child {
+.ledger-table th:last-child,
+.ledger-table td:last-child {
   border-right: 0;
 }
 
-.round-col-head {
-  width: 72px;
-  min-width: 64px;
-  padding: 12px 10px !important;
-  text-align: center;
-  font-size: 12px;
+.ledger-sticky-col {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  width: 196px;
+  min-width: 196px;
+  max-width: 220px;
+  border-right: 1px solid var(--line);
+  box-shadow: 4px 0 10px rgba(0, 0, 0, 0.14);
+}
+
+:root[data-theme="light"] .ledger-sticky-col {
+  box-shadow: 4px 0 10px rgba(60, 42, 46, 0.06);
+}
+
+.ledger-corner {
+  z-index: 3;
+  background: var(--surface-soft);
+  padding: 10px 14px !important;
+  text-align: left;
+  font-size: 11px;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--muted);
+}
+
+.ledger-corner span:last-child {
+  float: right;
+}
+
+.ledger-round-head {
+  min-width: 72px;
+  padding: 8px 10px !important;
+  text-align: center;
+  vertical-align: middle;
   background: var(--surface-soft);
+  white-space: nowrap;
 }
 
-.player-col-head {
-  min-width: 120px;
-  vertical-align: top;
+.ledger-round-head.is-latest {
+  background: var(--selected-bg);
+}
+
+.round-warn-dot {
+  display: inline-block;
+  margin-left: 3px;
+  font-size: 11px;
+  color: var(--gold);
+}
+
+.ledger-player-cell {
   background: var(--surface);
+  border-left: 4px solid var(--accent);
+  padding: 10px 12px !important;
+  text-align: left;
+  font-weight: 400;
+  vertical-align: middle;
 }
 
-.col-head-inner {
-  border-top: 4px solid var(--accent);
-  padding: 10px 12px 12px;
+.ledger-player-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ledger-player-meta {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  text-align: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
 
-.col-head-top {
+.ledger-player-name-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ledger-player-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.ledger-rank {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.ledger-rank.is-first {
+  color: var(--gold);
+}
+
+.ledger-total {
+  font-family: "Bitter", Georgia, serif;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--bold-text);
+  line-height: 1.1;
+  flex-shrink: 0;
+  text-align: right;
 }
 
 .rank-pill {
@@ -1006,13 +1121,13 @@ select:focus-visible {
 .col-avatar {
   display: inline-flex;
   color: var(--accent);
+  flex-shrink: 0;
 }
 
 .col-name {
   font-weight: 700;
-  font-size: 15px;
+  font-size: 14px;
   color: var(--bold-text);
-  max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1021,76 +1136,59 @@ select:focus-visible {
 .col-submembers {
   font-size: 11px;
   color: var(--muted);
-  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.col-total {
-  font-family: "Bitter", Georgia, serif;
-  font-size: 26px;
-  font-weight: 700;
-  color: var(--bold-text);
-  line-height: 1.15;
-}
-
-.hf-badges {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px;
-  margin-top: 2px;
-}
-
 .meld-pill {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
   background: var(--surface-soft);
   color: var(--accent);
   border: 1px solid var(--line);
 }
 
 .catchup-pill {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  padding: 2px 7px;
-  border-radius: 6px;
+  padding: 1px 6px;
+  border-radius: 5px;
   background: color-mix(in srgb, var(--gold) 20%, transparent);
   color: var(--gold);
-}
-
-.round-row-head {
-  background: var(--surface-soft);
-  padding: 10px 8px !important;
-  text-align: center;
 }
 
 .round-num {
   display: block;
   font-family: "Bitter", Georgia, serif;
   font-weight: 700;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--bold-text);
 }
 
 .round-sub {
   display: block;
-  font-size: 11px;
+  font-size: 10px;
   color: var(--muted);
 }
 
 .score-cell {
   height: 58px;
+  min-width: 72px;
+  background: var(--surface);
+}
+
+.score-cell.is-latest {
+  background: var(--selected-bg);
 }
 
 .score-cell-btn {
   width: 100%;
   height: 100%;
   min-height: 58px;
-  padding: 8px 10px;
+  padding: 6px 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1104,7 +1202,7 @@ select:focus-visible {
 
 .cell-val {
   font-family: "Bitter", Georgia, serif;
-  font-size: 19px;
+  font-size: 18px;
   font-weight: 600;
   color: var(--muted);
 }
@@ -1114,17 +1212,19 @@ select:focus-visible {
 }
 
 .cell-sub {
-  font-size: 11px;
+  font-size: 10px;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .cell-tag {
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  padding: 1px 6px;
+  padding: 1px 5px;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .tag-out {
@@ -1142,9 +1242,13 @@ select:focus-visible {
   color: var(--gold);
 }
 
-.round-warning-row td {
-  padding: 6px 12px !important;
+.ledger-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 14px;
   background: color-mix(in srgb, var(--gold) 10%, var(--surface));
+  border-top: 1px solid var(--line);
 }
 
 .round-warning-text {
@@ -1568,27 +1672,6 @@ select:focus-visible {
   border-color: var(--accent);
 }
 
-.numpad-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
-}
-
-.numpad-key {
-  padding: 13px 0;
-  border-radius: 11px;
-  background: var(--surface-soft);
-  border: 1px solid var(--line);
-  font-family: "Bitter", Georgia, serif;
-  font-size: 20px;
-  font-weight: 700;
-}
-
-.numpad-key:hover {
-  background: var(--surface-elevated);
-  border-color: var(--accent);
-}
-
 .moon-btn {
   font-size: 13px;
   white-space: normal;
@@ -1855,8 +1938,29 @@ select:focus-visible {
 }
 
 @media (max-width: 640px) {
-  .site-shell {
-    width: calc(100% - 20px);
+  .preset-picker-anchor {
+    max-width: none;
+  }
+  .create-actions .btn-primary {
+    width: 100%;
+  }
+  .ledger-sticky-col {
+    width: 142px;
+    min-width: 142px;
+    max-width: 152px;
+  }
+  .ledger-corner {
+    padding: 9px 10px !important;
+  }
+  .ledger-player-cell {
+    padding: 8px 9px !important;
+  }
+  .ledger-total {
+    font-size: 19px;
+  }
+  .ledger-round-head,
+  .score-cell {
+    min-width: 58px;
   }
   .hero-join-card,
   .create-panel {

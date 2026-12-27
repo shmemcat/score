@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAccount } from "../context/AccountContext";
 import {
@@ -79,6 +79,18 @@ const FALLBACK_PRESETS: PresetInfo[] = [
   },
 ];
 
+function presetShortRule(preset: PresetInfo): string {
+  if (preset.id === "bespoke") return "Build your own";
+  const dir = preset.winDirection === "lowest" ? "Lowest" : "Highest";
+  if (preset.targetScore) {
+    return `${dir} · to ${preset.targetScore.toLocaleString()}`;
+  }
+  if (preset.roundLimit) {
+    return `${dir} · ${preset.roundLimit} ${preset.roundLabel.toLowerCase()}s`;
+  }
+  return `${dir} · flexible`;
+}
+
 export function Home() {
   const navigate = useNavigate();
   const { user } = useAccount();
@@ -92,6 +104,8 @@ export function Home() {
 
   // Create form state
   const [selectedPreset, setSelectedPreset] = useState<PresetId>("hearts");
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const presetMenuRef = useRef<HTMLDivElement | null>(null);
   const [displayName, setDisplayName] = useState(() => getSavedDisplayName());
   const [customTitle, setCustomTitle] = useState("");
   const [winDirection, setWinDirection] = useState<WinDirection>("highest");
@@ -119,8 +133,29 @@ export function Home() {
       .catch(() => {});
   }, [user]);
 
+  useEffect(() => {
+    if (!presetMenuOpen) return;
+    function handlePointerDown(event: MouseEvent) {
+      if (presetMenuRef.current && !presetMenuRef.current.contains(event.target as Node)) {
+        setPresetMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setPresetMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [presetMenuOpen]);
+
   function selectPreset(id: PresetId) {
     setSelectedPreset(id);
+    setPresetMenuOpen(false);
     setCreateError(null);
     const spec = presets.find((p) => p.id === id);
     if (spec) {
@@ -313,35 +348,61 @@ export function Home() {
           <h2 id="create-heading">Create Scoresheet</h2>
         </div>
 
-        <div className="preset-grid" role="radiogroup" aria-label="Game presets">
-          {presets.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              role="radio"
-              aria-checked={selectedPreset === preset.id}
-              className={`preset-card${selectedPreset === preset.id ? " is-selected" : ""}`}
-              onClick={() => selectPreset(preset.id)}
-            >
-              <div className="preset-card-head">
-                <strong>{preset.label}</strong>
-                {preset.locked ? <span className="lock-badge">Standard</span> : null}
-              </div>
-              <p>{preset.description}</p>
-            </button>
-          ))}
-        </div>
-
         <form className="create-panel" onSubmit={handleCreateSubmit}>
-          <div className="create-panel-head">
-            <h3>{activePreset.label} Setup</h3>
-            {activePreset.locked ? (
-              <span className="rule-summary">
-                {activePreset.winDirection === "lowest" ? "Lowest wins" : "Highest wins"}
-                {activePreset.targetScore ? ` · Target ${activePreset.targetScore.toLocaleString()}` : ""}
-                {activePreset.roundLimit ? ` · ${activePreset.roundLimit} ${activePreset.roundLabel}s` : ""}
-              </span>
-            ) : null}
+          <div className="preset-picker" ref={presetMenuRef}>
+            <span className="field-label" id="game-picker-label">
+              Game
+            </span>
+            <div className="preset-picker-anchor">
+              <button
+                type="button"
+                className={`preset-picker-trigger${presetMenuOpen ? " is-open" : ""}`}
+                aria-haspopup="listbox"
+                aria-expanded={presetMenuOpen}
+                aria-labelledby="game-picker-label"
+                onClick={() => setPresetMenuOpen((prev) => !prev)}
+              >
+                <strong className="preset-picker-value">{activePreset.label}</strong>
+                <svg
+                  className={`preset-picker-chevron${presetMenuOpen ? " is-open" : ""}`}
+                  viewBox="0 0 24 24"
+                  width="18"
+                  height="18"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
+
+              {presetMenuOpen ? (
+                <div
+                  className="preset-picker-menu"
+                  role="listbox"
+                  aria-labelledby="game-picker-label"
+                >
+                  {presets.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selectedPreset === preset.id}
+                      className={`preset-picker-option${selectedPreset === preset.id ? " is-selected" : ""}`}
+                      onClick={() => selectPreset(preset.id)}
+                    >
+                      <strong>{preset.label}</strong>
+                      <span className="preset-picker-rule">{presetShortRule(preset)}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            <p className="preset-picker-desc">{activePreset.description}</p>
           </div>
 
           <div className="form-grid">

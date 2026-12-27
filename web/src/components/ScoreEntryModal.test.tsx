@@ -91,7 +91,7 @@ describe("ScoreEntryModal", () => {
     expect(onShootMoon).toHaveBeenCalledTimes(1);
   });
 
-  it("shows active Golf +10 penalty context and handles Hand & Foot sign toggle cleanly", () => {
+  it("shows active Golf +10 penalty context and starts negative Hand & Foot entries cleanly without a custom numpad", () => {
     const { unmount } = render(
       <ScoreEntryModal
         preset="golf"
@@ -105,6 +105,7 @@ describe("ScoreEntryModal", () => {
       />,
     );
     expect(screen.getByText(/Raw 8 \+ 10 set penalty/i)).toBeTruthy();
+    expect(screen.queryByLabelText("Number pad")).toBeNull();
     unmount();
 
     render(
@@ -118,7 +119,7 @@ describe("ScoreEntryModal", () => {
         onSave={vi.fn()}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "±" }));
+    fireEvent.click(screen.getByRole("button", { name: "Subtract operator" }));
     expect((screen.getByLabelText("Base score") as HTMLInputElement).value).toBe("-");
   });
 });

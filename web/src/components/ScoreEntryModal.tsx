@@ -15,8 +15,6 @@ interface ScoreEntryModalProps {
   onShootMoon?: () => Promise<void>;
 }
 
-const NUMPAD_KEYS = ["7", "8", "9", "4", "5", "6", "1", "2", "3", "±", "0", "⌫"];
-
 export function ScoreEntryModal({
   preset,
   roundLabel,
@@ -70,38 +68,26 @@ export function ScoreEntryModal({
       ? parsedBase + parsedCard + (wentOut ? 100 : 0)
       : null;
 
-  function applyNumpadKey(current: string, key: string): string {
-    if (key === "⌫") {
-      return current.slice(0, -1);
+  function applyOperatorKey(current: string, key: "+" | "-"): string {
+    if (!current || current === "0") return key === "-" ? "-" : "";
+    if (current === "-") return key === "-" ? "-" : "";
+    if (current.endsWith("+") || current.endsWith("-")) {
+      return current.slice(0, -1) + key;
     }
-    if (key === "±") {
-      if (!current || current === "0") return "-";
-      if (current === "-") return "";
-      if (current.startsWith("-")) return current.slice(1);
-      return `-${current}`;
-    }
-    if (key === "+" || key === "-") {
-      if (!current || current === "0") return key === "-" ? "-" : "";
-      if (current === "-") return key === "-" ? "-" : "";
-      if (current.endsWith("+") || current.endsWith("-")) {
-        return current.slice(0, -1) + key;
-      }
-      return current + key;
-    }
-    return current === "0" ? key : current + key;
+    return current + key;
   }
 
-  function handlePadTap(key: string) {
+  function handleOperatorTap(key: "+" | "-") {
     setError(null);
     if (preset === "hand_and_foot") {
       if (activeHfField === "base") {
-        setBaseExpr((prev) => applyNumpadKey(prev, key));
+        setBaseExpr((prev) => applyOperatorKey(prev, key));
       } else {
-        setCardExpr((prev) => applyNumpadKey(prev, key));
+        setCardExpr((prev) => applyOperatorKey(prev, key));
       }
       return;
     }
-    setExpr((prev) => applyNumpadKey(prev, key));
+    setExpr((prev) => applyOperatorKey(prev, key));
   }
 
   function addQuickDelta(delta: number) {
@@ -222,11 +208,13 @@ export function ScoreEntryModal({
                   <input
                     type="text"
                     inputMode="numeric"
+                    enterKeyHint="done"
                     value={baseExpr}
                     onFocus={() => setActiveHfField("base")}
                     onChange={(e) => setBaseExpr(e.target.value)}
                     placeholder="0"
                     aria-label="Base score"
+                    autoFocus
                   />
                 </label>
                 <label
@@ -237,6 +225,7 @@ export function ScoreEntryModal({
                   <input
                     type="text"
                     inputMode="numeric"
+                    enterKeyHint="done"
                     value={cardExpr}
                     onFocus={() => setActiveHfField("card")}
                     onChange={(e) => setCardExpr(e.target.value)}
@@ -268,6 +257,7 @@ export function ScoreEntryModal({
               <input
                 type="text"
                 inputMode="numeric"
+                enterKeyHint="done"
                 className="expr-input"
                 value={expr}
                 onChange={(e) => {
@@ -326,7 +316,7 @@ export function ScoreEntryModal({
             <button
               type="button"
               className="chip-btn"
-              onClick={() => handlePadTap("+")}
+              onClick={() => handleOperatorTap("+")}
               aria-label="Add operator"
             >
               +
@@ -334,24 +324,11 @@ export function ScoreEntryModal({
             <button
               type="button"
               className="chip-btn"
-              onClick={() => handlePadTap("-")}
+              onClick={() => handleOperatorTap("-")}
               aria-label="Subtract operator"
             >
               −
             </button>
-          </div>
-
-          <div className="numpad-grid" aria-label="Number pad">
-            {NUMPAD_KEYS.map((key) => (
-              <button
-                key={key}
-                type="button"
-                className="numpad-key"
-                onClick={() => handlePadTap(key)}
-              >
-                {key}
-              </button>
-            ))}
           </div>
 
           {preset === "hearts" && canShootMoon && onShootMoon ? (
