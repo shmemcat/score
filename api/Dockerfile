@@ -12,4 +12,4 @@ RUN useradd --create-home score && mkdir -p /app/.local && chown -R score:score 
 USER score
 EXPOSE 5106
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5106/ready', timeout=2)"
-CMD ["gunicorn", "--bind", "0.0.0.0:5106", "--workers", "1", "--threads", "20", "--worker-class", "gthread", "score_server.wsgi:app"]
+CMD ["gunicorn", "--bind", "0.0.0.0:5106", "--workers", "1", "--threads", "128", "--worker-class", "gthread", "score_server.wsgi:app"]

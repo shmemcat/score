@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from flask import Flask, jsonify, request
-from flask_socketio import SocketIO, join_room, leave_room
+from flask_socketio import ConnectionRefusedError, SocketIO, join_room, leave_room
 from sqlalchemy.engine import make_url
 from werkzeug.middleware.proxy_fix import ProxyFix
 
@@ -27,12 +27,13 @@ from .presets import PRESET_ORDER, PRESETS, list_presets
 from .schema import schema_ready, upgrade
 from .time_utils import utcnow
 
-GUEST_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,96}$")
+GUEST_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,90}$")
 CODE_RE = re.compile(r"^\d{4}$")
 COMPACTION_AGE = timedelta(hours=24)
 CREATE_RATE_LIMIT = 5
 CREATE_RATE_WINDOW_SEC = 60.0
 MAX_OPEN_LOBBIES_PER_CALLER = 20
+DEFAULT_MAX_SOCKET_CONNECTIONS = 96
 
 
 def _default_sqlite_uri() -> str:
@@ -51,6 +52,10 @@ def _bool_env(name: str, default: bool) -> bool:
 def _json_fingerprint(action_name: str, data: dict) -> str:
     canonical = json.dumps({"action": action_name, "data": data}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _receipt_action_key(principal: str, action_id: str) -> str:
+    return hashlib.sha256(f"{principal}\x00{action_id}".encode("utf-8")).hexdigest()
 
 
 def _allowed_origins_set(app: Flask) -> set[str]:
@@ -123,6 +128,10 @@ def create_app(config=None, *, accounts=None):
         COMPONENT_VERSION=os.environ.get("SCORE_SERVER_VERSION", "development"),
         SOURCE_REVISION=os.environ.get("SCORE_SOURCE_REVISION", "unknown"),
         ENABLE_COMPACTION=_bool_env("SCORE_ENABLE_COMPACTION", True),
+        MAX_SOCKET_CONNECTIONS=max(
+            1,
+            int(os.environ.get("SCORE_MAX_SOCKET_CONNECTIONS", str(DEFAULT_MAX_SOCKET_CONNECTIONS))),
+        ),
     )
     if config:
         app.config.update(config)
@@ -173,6 +182,8 @@ def create_app(config=None, *, accounts=None):
     room_lock = threading.RLock()
     app.extensions["room_lock"] = room_lock
     create_buckets: dict[str, deque[float]] = {}
+    active_sids: set[str] = set()
+    app.extensions["active_sids"] = active_sids
     sid_principals: dict[str, str] = {}
     stop_compaction = threading.Event()
     app.extensions["score.stop_compaction"] = stop_compaction
@@ -224,6 +235,10 @@ def create_app(config=None, *, accounts=None):
                 socketio.server.disconnect(sid, namespace="/score")
             except Exception:
                 pass
+            finally:
+                with room_lock:
+                    active_sids.discard(sid)
+                    sid_principals.pop(sid, None)
 
     register_cleanup(app, room_lock, announce, disconnect_principal)
 
@@ -278,13 +293,19 @@ def create_app(config=None, *, accounts=None):
             )
         return db.session.get(ScoreLobby, cleaned)
 
-    def _check_idempotency(lobby_id: str, action_id: str | None, fingerprint: str):
+    def _check_idempotency(
+        lobby_id: str,
+        principal: str,
+        action_id: str | None,
+        fingerprint: str,
+    ):
         if not action_id:
             return None
-        receipt = db.session.get(ScoreReceipt, (lobby_id, action_id))
+        action_key = _receipt_action_key(principal, action_id)
+        receipt = db.session.get(ScoreReceipt, (lobby_id, action_key))
         if receipt is None:
             return None
-        if receipt.fingerprint != fingerprint:
+        if receipt.principal != principal or receipt.fingerprint != fingerprint:
             return (
                 jsonify(error="Conflicting retry for the same action ID.", code="ACTION_CONFLICT"),
                 409,
@@ -304,7 +325,7 @@ def create_app(config=None, *, accounts=None):
         db.session.add(
             ScoreReceipt(
                 lobby_id=lobby_id,
-                action_id=action_id[:64],
+                action_id=_receipt_action_key(principal, action_id),
                 principal=principal,
                 fingerprint=fingerprint,
                 status_code=status_code,
@@ -472,7 +493,7 @@ def create_app(config=None, *, accounts=None):
             if row is None:
                 return jsonify(error="Scoresheet not found.", code="NOT_FOUND"), 404
 
-            replay = _check_idempotency(row.id, action_id, fingerprint)
+            replay = _check_idempotency(row.id, caller_key, action_id, fingerprint)
             if replay is not None:
                 return replay
 
@@ -730,25 +751,45 @@ def create_app(config=None, *, accounts=None):
     # Socket.IO handlers for real-time updates
     @socketio.on("connect", namespace="/score")
     def on_connect():
+        sid = request.sid
+        max_sockets = max(1, int(app.config["MAX_SOCKET_CONNECTIONS"]))
+        with room_lock:
+            if sid not in active_sids and len(active_sids) >= max_sockets:
+                raise ConnectionRefusedError("Too many active real-time connections.")
+            active_sids.add(sid)
         try:
             caller_key, _identity, err = resolve_caller()
             if err:
+                with room_lock:
+                    active_sids.discard(sid)
+                    sid_principals.pop(sid, None)
                 return False
         except AccountsUnavailable:
+            with room_lock:
+                active_sids.discard(sid)
+                sid_principals.pop(sid, None)
             return False
+        except BaseException:
+            with room_lock:
+                active_sids.discard(sid)
+                sid_principals.pop(sid, None)
+            raise
         if caller_key:
             with room_lock:
-                sid_principals[request.sid] = caller_key
+                sid_principals[sid] = caller_key
         return True
 
     @socketio.on("disconnect", namespace="/score")
     def on_disconnect():
         with room_lock:
+            active_sids.discard(request.sid)
             sid_principals.pop(request.sid, None)
 
     @socketio.on("subscribe", namespace="/score")
-    def on_subscribe(data):
-        ref = (data or {}).get("code") or (data or {}).get("lobbyId") or ""
+    def on_subscribe(data=None):
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "Invalid subscribe payload."}
+        ref = data.get("code") or data.get("lobbyId") or ""
         with room_lock:
             row = _find_lobby_by_ref(str(ref))
             if row is None:
@@ -757,10 +798,13 @@ def create_app(config=None, *, accounts=None):
             return {"ok": True, "lobbyId": row.id, "code": row.code, "revision": row.payload["revision"]}
 
     @socketio.on("unsubscribe", namespace="/score")
-    def on_unsubscribe(data):
-        lobby_id = (data or {}).get("lobbyId")
-        if lobby_id:
+    def on_unsubscribe(data=None):
+        if not isinstance(data, dict):
+            return {"ok": False, "error": "Invalid unsubscribe payload."}
+        lobby_id = data.get("lobbyId")
+        if isinstance(lobby_id, str) and lobby_id:
             leave_room(f"lobby:{lobby_id}")
+        return {"ok": True}
 
     def compact_terminal_storage():
         """Compact closed/finished lobbies and receipts older than 24h. Never touches active lobbies."""

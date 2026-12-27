@@ -122,4 +122,32 @@ describe("ScoreEntryModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Subtract operator" }));
     expect((screen.getByLabelText("Base score") as HTMLInputElement).value).toBe("-");
   });
+
+  it("displays mutation errors returned by onSave and onShootMoon inside the modal", async () => {
+    const onSave = vi.fn().mockRejectedValue(new Error("Host has locked score editing."));
+    const onShootMoon = vi.fn().mockRejectedValue(new Error("Moon locked."));
+
+    render(
+      <ScoreEntryModal
+        preset="hearts"
+        roundLabel="Hand"
+        roundNumber={1}
+        column={sampleColumn}
+        canShootMoon={true}
+        busy={false}
+        onClose={vi.fn()}
+        onSave={onSave}
+        onShootMoon={onShootMoon}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Score value"), { target: { value: "5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Score" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Host has locked score editing.",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Shot the Moon/i }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Moon locked.");
+  });
 });

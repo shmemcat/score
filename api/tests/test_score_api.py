@@ -528,3 +528,349 @@ def test_golf_negative_tie_seat_reclaim_and_action_idempotency(env):
     )
     assert reclaim.status_code == 200
     assert reclaim.get_json()["lobby"]["me"] is not None
+
+
+def test_dockerfile_threads_and_socketio_connection_cap(tmp_path):
+    from pathlib import Path
+
+    dockerfile = (Path(__file__).resolve().parent.parent / "Dockerfile").read_text(encoding="utf-8")
+    assert '"--worker-class", "gthread"' in dockerfile
+    assert '"--threads", "128"' in dockerfile
+
+    accounts = FakeAccounts()
+    accounts.register("alice", AccountIdentity(1, "Alice", "cat", True))
+    accounts.register("unverified", AccountIdentity(3, "Newbie", "user", False))
+    app = create_app(
+        {
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{(tmp_path / 'cap.sqlite').as_posix()}",
+            "TESTING": True,
+            "ENABLE_COMPACTION": False,
+            "MAX_SOCKET_CONNECTIONS": 2,
+        },
+        accounts=accounts,
+    )
+    socketio = app.extensions["socketio"]
+    active_sids = app.extensions["active_sids"]
+
+    c1 = socketio.test_client(app, namespace="/score")
+    assert c1.is_connected("/score")
+    assert len(active_sids) == 1
+
+    # Failed connect (unverified user) must not leak an active slot
+    failed = socketio.test_client(app, namespace="/score", headers=account_headers("unverified"))
+    assert not failed.is_connected("/score")
+    assert len(active_sids) == 1
+
+    # Failed connect during accounts outage must not leak an active slot
+    accounts.unavailable = True
+    failed_outage = socketio.test_client(app, namespace="/score", headers=account_headers("alice"))
+    assert not failed_outage.is_connected("/score")
+    assert len(active_sids) == 1
+    accounts.unavailable = False
+
+    c2 = socketio.test_client(app, namespace="/score", headers=account_headers("alice"))
+    assert c2.is_connected("/score")
+    assert len(active_sids) == 2
+
+    # Third connection exceeds MAX_SOCKET_CONNECTIONS and is refused cleanly
+    c3 = socketio.test_client(app, namespace="/score")
+    assert not c3.is_connected("/score")
+    assert len(active_sids) == 2
+
+    # Disconnecting frees a slot for a new client
+    c1.disconnect(namespace="/score")
+    assert len(active_sids) == 1
+    c4 = socketio.test_client(app, namespace="/score")
+    assert c4.is_connected("/score")
+    assert len(active_sids) == 2
+    c2.disconnect(namespace="/score")
+    c4.disconnect(namespace="/score")
+    assert len(active_sids) == 0
+
+
+def test_delete_last_round_respects_self_only_lock(env):
+    _app, client, _accounts = env
+    create = client.post(
+        "/api/score/lobbies",
+        json={"preset": "clear_the_deck"},
+        headers=account_headers("alice"),
+    )
+    lobby = create.get_json()["lobby"]
+    code = lobby["code"]
+    client.post(f"/api/score/lobbies/{code}/join", json={}, headers=account_headers("bob"))
+    client.post(f"/api/score/lobbies/{code}/rounds", json={}, headers=account_headers("alice"))
+    alice_col = lobby["columns"][0]["id"]
+    client.post(
+        f"/api/score/lobbies/{code}/scores",
+        json={"round": 2, "columnId": alice_col, "value": 15},
+        headers=account_headers("alice"),
+    )
+
+    # Enable selfOnlyLock
+    client.post(
+        f"/api/score/lobbies/{code}/settings",
+        json={"selfOnlyLock": True},
+        headers=account_headers("alice"),
+    )
+
+    # Non-host Bob cannot delete the last round while selfOnlyLock is enabled
+    blocked = client.post(
+        f"/api/score/lobbies/{code}/rounds/delete-last",
+        json={},
+        headers=account_headers("bob"),
+    )
+    assert blocked.status_code == 403
+    assert blocked.get_json()["code"] == "FORBIDDEN"
+
+    # Round 2 and Alice's score remain intact
+    current = client.get(f"/api/score/lobbies/{code}", headers=account_headers("alice")).get_json()["lobby"]
+    assert len(current["rounds"]) == 2
+    assert current["rounds"][1]["scores"][alice_col]["value"] == 15
+
+    # Host Alice can still remove the last round
+    allowed = client.post(
+        f"/api/score/lobbies/{code}/rounds/delete-last",
+        json={},
+        headers=account_headers("alice"),
+    )
+    assert allowed.status_code == 200
+    assert len(allowed.get_json()["lobby"]["rounds"]) == 1
+
+
+def test_delete_user_scrubs_pii_from_score_receipts(env):
+    import json
+    from score_server.models import ScoreReceipt
+
+    app, client, _accounts = env
+    # Lobby 1: Alice and Bob both mutate with actionIds
+    create1 = client.post(
+        "/api/score/lobbies",
+        json={"preset": "clear_the_deck"},
+        headers=account_headers("alice"),
+    )
+    lobby1 = create1.get_json()["lobby"]
+    code1 = lobby1["code"]
+    client.post(
+        f"/api/score/lobbies/{code1}/join",
+        json={"actionId": "bob-join-1"},
+        headers=account_headers("bob"),
+    )
+    client.post(
+        f"/api/score/lobbies/{code1}/rounds",
+        json={"actionId": "alice-round-1"},
+        headers=account_headers("alice"),
+    )
+
+    # Lobby 2: Unrelated Bob-only lobby must keep its receipt
+    create2 = client.post(
+        "/api/score/lobbies",
+        json={"preset": "clear_the_deck"},
+        headers=account_headers("bob"),
+    )
+    lobby2 = create2.get_json()["lobby"]
+    client.post(
+        f"/api/score/lobbies/{lobby2['code']}/rounds",
+        json={"actionId": "bob-only-round"},
+        headers=account_headers("bob"),
+    )
+
+    with app.app_context():
+        before = ScoreReceipt.query.all()
+        assert len(before) == 3
+        assert any("Alice" in json.dumps(r.response) for r in before)
+
+    req_headers = {
+        "Authorization": "Bearer " + ("s" * 40),
+        "X-Cards-Service": "accounts",
+    }
+    res = client.post(
+        "/_internal/games/v1/score/delete-user",
+        json={"user_id": 1, "request_id": "b" * 32},
+        headers=req_headers,
+    )
+    assert res.status_code == 200
+
+    with app.app_context():
+        remaining = ScoreReceipt.query.all()
+        assert len(remaining) == 1
+        assert remaining[0].lobby_id == lobby2["id"]
+        assert all(r.principal != "account:1" for r in remaining)
+        assert all("Alice" not in json.dumps(r.response) for r in remaining)
+
+
+def test_idempotency_long_action_id_and_cross_principal_isolation(env):
+    _app, client, _accounts = env
+    create = client.post(
+        "/api/score/lobbies",
+        json={"preset": "clear_the_deck"},
+        headers=account_headers("alice"),
+    )
+    code = create.get_json()["lobby"]["code"]
+    client.post(f"/api/score/lobbies/{code}/join", json={}, headers=account_headers("bob"))
+
+    # >64-char actionId replays cleanly without 500 IntegrityError
+    long_id = "act-" + ("z" * 120)
+    first = client.post(
+        f"/api/score/lobbies/{code}/rounds",
+        json={"actionId": long_id},
+        headers=account_headers("alice"),
+    )
+    assert first.status_code == 200
+    assert len(first.get_json()["lobby"]["rounds"]) == 2
+
+    replay = client.post(
+        f"/api/score/lobbies/{code}/rounds",
+        json={"actionId": long_id},
+        headers=account_headers("alice"),
+    )
+    assert replay.status_code == 200
+    assert len(replay.get_json()["lobby"]["rounds"]) == 2
+
+    conflict = client.post(
+        f"/api/score/lobbies/{code}/settings",
+        json={"selfOnlyLock": True, "actionId": long_id},
+        headers=account_headers("alice"),
+    )
+    assert conflict.status_code == 409
+
+    # Cross-principal same actionId must NOT leak Alice's lobby.me to Bob or skip Bob's action
+    alice_res = client.post(
+        f"/api/score/lobbies/{code}/rounds",
+        json={"actionId": "shared-action-1"},
+        headers=account_headers("alice"),
+    )
+    assert alice_res.status_code == 200
+    assert len(alice_res.get_json()["lobby"]["rounds"]) == 3
+    assert alice_res.get_json()["lobby"]["me"]["name"] == "Alice"
+    assert alice_res.get_json()["lobby"]["me"]["isHost"] is True
+
+    bob_res = client.post(
+        f"/api/score/lobbies/{code}/rounds",
+        json={"actionId": "shared-action-1"},
+        headers=account_headers("bob"),
+    )
+    assert bob_res.status_code == 200
+    assert len(bob_res.get_json()["lobby"]["rounds"]) == 4
+    assert bob_res.get_json()["lobby"]["me"]["name"] == "Bob"
+    assert bob_res.get_json()["lobby"]["me"]["isHost"] is False
+
+
+def test_guest_token_length_fits_principal_column(env):
+    from score_server.models import ScoreReceipt
+
+    app, client, _accounts = env
+    # 91-char guest token is rejected so f"guest:{token}" never exceeds VARCHAR(96)
+    too_long = "g" * 91
+    rejected = client.post(
+        "/api/score/lobbies",
+        json={"preset": "clear_the_deck", "displayName": "GuestLong"},
+        headers=guest_headers(too_long),
+    )
+    assert rejected.status_code == 400
+    assert rejected.get_json()["code"] == "GUEST_TOKEN_REQUIRED"
+
+    # 90-char guest token is accepted and principal is exactly 96 chars
+    max_ok = "g" * 90
+    created = client.post(
+        "/api/score/lobbies",
+        json={"preset": "clear_the_deck", "displayName": "GuestMax"},
+        headers=guest_headers(max_ok),
+    )
+    assert created.status_code == 201
+    code = created.get_json()["lobby"]["code"]
+    res = client.post(
+        f"/api/score/lobbies/{code}/rounds",
+        json={"actionId": "guest-max-act"},
+        headers=guest_headers(max_ok),
+    )
+    assert res.status_code == 200
+    with app.app_context():
+        receipt = ScoreReceipt.query.first()
+        assert receipt is not None
+        assert len(receipt.principal) == 96
+
+
+def test_socketio_subscribe_unsubscribe_handles_invalid_and_omitted_payloads(env):
+    app, _client, _accounts = env
+    socketio = app.extensions["socketio"]
+    sio = socketio.test_client(app, namespace="/score")
+    assert sio.is_connected("/score")
+
+    # Non-dict and omitted payloads must not raise AttributeError or TypeError
+    assert sio.emit("subscribe", "1234", namespace="/score", callback=True)["ok"] is False
+    assert sio.emit("subscribe", ["1234"], namespace="/score", callback=True)["ok"] is False
+    assert sio.emit("subscribe", namespace="/score", callback=True)["ok"] is False
+    assert sio.emit("unsubscribe", "1234", namespace="/score", callback=True)["ok"] is False
+    assert sio.emit("unsubscribe", namespace="/score", callback=True)["ok"] is False
+    assert sio.emit("unsubscribe", {"lobbyId": "abc"}, namespace="/score", callback=True)["ok"] is True
+    sio.disconnect(namespace="/score")
+
+
+def test_remote_accounts_profiles_cookie_scope_and_g_cache(tmp_path):
+    from flask import g, request
+    from score_server.account_remote import RemoteAccounts, has_session_cookie
+
+    app = create_app(
+        {
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{(tmp_path / 'remote.sqlite').as_posix()}",
+            "TESTING": True,
+            "ENABLE_COMPACTION": False,
+            "SCORE_PUBLIC_URL": "https://score.shmem.dev",
+        }
+    )
+    # HTTPS mode must ignore stray insecure cards_session cookie
+    with app.test_request_context("/", headers={"Cookie": "cards_session=stray"}):
+        assert has_session_cookie() is False
+    with app.test_request_context("/", headers={"Cookie": "__Secure-cards_session=real"}):
+        assert has_session_cookie() is True
+    with app.test_request_context("/", headers={"Cookie": "__Host-cards_session=real"}):
+        assert has_session_cookie() is True
+
+    # HTTP mode accepts cards_session
+    app.config["CARDS_COOKIE_SECURE"] = False
+    with app.test_request_context("/", headers={"Cookie": "cards_session=devtoken"}):
+        assert has_session_cookie() is True
+
+    remote = RemoteAccounts("http://127.0.0.1:5100", "score-game", "t" * 40)
+
+    # _state() caches on flask.g and does not mutate request.environ
+    with app.test_request_context("/"):
+        assert remote.cookie_user() is None
+        assert "cards.remote_accounts" not in request.environ
+        assert hasattr(g, "cards_remote_accounts")
+        remote.refresh()
+        assert not hasattr(g, "cards_remote_accounts")
+
+    # Private v1 profiles list response
+    remote._call = lambda path, data, browser=False: {
+        "version": 1,
+        "profiles": [
+            {"id": 1, "username": "Alice", "profile_icon": "cat", "email_verified": True},
+            {"id": 2, "username": "Bob", "profile_icon": "dog", "email_verified": True},
+        ],
+    }
+    profiles = remote.public_profiles([1, 2])
+    assert set(profiles) == {1, 2}
+    assert profiles[1].username == "Alice"
+    assert profiles[2].username == "Bob"
+
+    # Legacy dict response still tolerated
+    remote._call = lambda path, data, browser=False: {
+        "version": 1,
+        "profiles": {
+            "1": {"id": 1, "username": "Alice", "profile_icon": "cat", "email_verified": True},
+        },
+    }
+    dict_profiles = remote.public_profiles([1])
+    assert dict_profiles[1].username == "Alice"
+
+    # Malformed / duplicate profile raises AccountsUnavailable
+    remote._call = lambda path, data, browser=False: {
+        "version": 1,
+        "profiles": [
+            {"id": 1, "username": "Alice", "profile_icon": "cat", "email_verified": True},
+            {"id": 1, "username": "Alice", "profile_icon": "cat", "email_verified": True},
+        ],
+    }
+    with pytest.raises(AccountsUnavailable):
+        remote.public_profiles([1, 2])

@@ -16,7 +16,7 @@ function generateRandomToken(): string {
 export function getGuestToken(): string {
   try {
     const existing = localStorage.getItem(TOKEN_KEY);
-    if (existing && /^[A-Za-z0-9_-]{16,96}$/.test(existing)) {
+    if (existing && /^[A-Za-z0-9_-]{16,90}$/.test(existing)) {
       return existing;
     }
     const fresh = generateRandomToken();

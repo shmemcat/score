@@ -53,6 +53,7 @@ def register_cleanup(app, lock, announce, disconnect_principal=None):
                     db.session.add(
                         DeletedAccount(user_id=uid, request_id=receipt, deleted_at=now)
                     )
+                    touched_lobby_ids: set[str] = set()
                     for row in ScoreLobby.query.all():
                         data = copy.deepcopy(row.payload)
                         touched = False
@@ -68,6 +69,7 @@ def register_cleanup(app, lock, announce, disconnect_principal=None):
                                 touched = True
                         if not touched:
                             continue
+                        touched_lobby_ids.add(row.id)
                         if data.get("settings", {}).get("scoringMode") == "individual":
                             member_by_id = {m["id"]: m for m in data["members"]}
                             for col in data.get("columns", []):
@@ -95,10 +97,21 @@ def register_cleanup(app, lock, announce, disconnect_principal=None):
                         row.updated_at = now
                         changed.append((row.id, row.code, data["revision"]))
 
-                    ScoreResult.query.filter_by(user_id=uid).delete()
-                    ScoreReceipt.query.filter_by(principal=principal).update(
-                        {"principal": "deleted"}
+                    ScoreResult.query.filter_by(user_id=uid).delete(synchronize_session=False)
+                    receipt_lobby_ids = {
+                        lobby_id
+                        for (lobby_id,) in ScoreReceipt.query.filter_by(principal=principal)
+                        .with_entities(ScoreReceipt.lobby_id)
+                        .all()
+                    }
+                    all_touched_lobby_ids = touched_lobby_ids | receipt_lobby_ids
+                    ScoreReceipt.query.filter_by(principal=principal).delete(
+                        synchronize_session=False
                     )
+                    if all_touched_lobby_ids:
+                        ScoreReceipt.query.filter(
+                            ScoreReceipt.lobby_id.in_(all_touched_lobby_ids)
+                        ).delete(synchronize_session=False)
                     db.session.commit()
         except SQLAlchemyError:
             db.session.rollback()

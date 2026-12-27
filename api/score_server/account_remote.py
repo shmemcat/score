@@ -9,7 +9,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-from flask import current_app, has_request_context, request
+from flask import current_app, g, has_app_context, has_request_context, request
 from .account_contracts import AccountIdentity, AccountSession, AccountsUnavailable
 
 logger = logging.getLogger(__name__)
@@ -82,9 +82,14 @@ def decode_identity(value):
 
 def has_session_cookie():
     configured = current_app.config.get("CARDS_COOKIE_NAME")
-    candidates = [configured] if configured else []
-    candidates.extend(["__Secure-cards_session", "__Host-cards_session", "cards_session"])
-    return any(bool(request.cookies.get(name)) for name in candidates if name)
+    if configured:
+        return bool(request.cookies.get(configured))
+    if current_app.config.get("CARDS_COOKIE_SECURE"):
+        return bool(
+            request.cookies.get("__Secure-cards_session")
+            or request.cookies.get("__Host-cards_session")
+        )
+    return bool(request.cookies.get("cards_session"))
 
 
 class RemoteAccounts:
@@ -141,8 +146,16 @@ class RemoteAccounts:
             )
             raise AccountsUnavailable("Account validation could not complete") from error
 
+    def _cache(self):
+        req = request._get_current_object() if has_request_context() else None
+        entry = getattr(g, "cards_remote_accounts", None)
+        if entry is None or entry[0] is not req:
+            entry = (req, {})
+            g.cards_remote_accounts = entry
+        return entry[1]
+
     def _state(self):
-        cache = request.environ.setdefault("cards.remote_accounts", {})
+        cache = self._cache()
         if "session" not in cache:
             if not has_session_cookie():
                 cache["session"] = dict(
@@ -190,20 +203,47 @@ class RemoteAccounts:
         return bool(self._state().get("valid_csrf"))
 
     def public_profiles(self, user_ids):
-        ids = sorted({int(uid) for uid in user_ids if isinstance(uid, int) and uid > 0})
+        ids = sorted(
+            {
+                int(uid)
+                for uid in user_ids
+                if isinstance(uid, int) and not isinstance(uid, bool) and uid > 0
+            }
+        )
+        if not ids:
+            return {}
         result = {}
         for start in range(0, len(ids), 500):
             chunk = ids[start : start + 500]
+            chunk_set = set(chunk)
             data = self._call("profiles", {"user_ids": chunk})
             profiles = data.get("profiles")
-            if not isinstance(profiles, dict):
-                raise AccountsUnavailable("Malformed profile lookup")
-            for key, raw in profiles.items():
-                identity = decode_identity(raw)
-                if identity is not None:
-                    result[int(key)] = identity
+            try:
+                if isinstance(profiles, list):
+                    if len(profiles) > len(chunk):
+                        raise ValueError("Malformed profiles")
+                    seen: set[int] = set()
+                    for raw in profiles:
+                        identity = decode_identity(raw)
+                        if identity is None or identity.id not in chunk_set or identity.id in seen:
+                            raise ValueError("Unexpected or duplicate profile")
+                        seen.add(identity.id)
+                        result[identity.id] = identity
+                elif isinstance(profiles, dict):
+                    for key, raw in profiles.items():
+                        identity = decode_identity(raw)
+                        if identity is None:
+                            raise ValueError("Unexpected null profile")
+                        uid = int(key)
+                        if uid != identity.id or uid not in chunk_set:
+                            raise ValueError("Mismatched profile key")
+                        result[uid] = identity
+                else:
+                    raise ValueError("Malformed profile lookup")
+            except ValueError as error:
+                raise AccountsUnavailable("Malformed profile lookup") from error
         return result
 
     def refresh(self):
-        if has_request_context():
-            request.environ.pop("cards.remote_accounts", None)
+        if has_app_context():
+            g.pop("cards_remote_accounts", None)

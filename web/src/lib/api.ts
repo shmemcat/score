@@ -76,27 +76,62 @@ async function ensureCsrf(): Promise<string | null> {
   return session?.csrf_token ?? null;
 }
 
-export async function accountLogin(identifier: string, password: string): Promise<AccountSessionResponse> {
+async function accountPost(
+  path: string,
+  body: Record<string, unknown>,
+  fallbackError: string,
+): Promise<Record<string, unknown>> {
   const csrf = await ensureCsrf();
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (csrf) headers["X-CSRF-Token"] = csrf;
-  const response = await fetch("/api/account/login", {
+  const payload = JSON.stringify(body);
+
+  let response = await fetch(`/api/account${path}`, {
     method: "POST",
     credentials: "same-origin",
+    cache: "no-store",
     headers,
-    body: JSON.stringify({ username: identifier, password }),
+    body: payload,
   });
-  const data = await parseJson(response);
+  let data = await parseJson(response);
+
+  // Transparently refresh CSRF once if expired or rotated
+  if (response.status === 403 && data.code === "CSRF_INVALID") {
+    cachedCsrf = null;
+    const freshCsrf = await ensureCsrf();
+    if (freshCsrf) {
+      response = await fetch(`/api/account${path}`, {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { ...headers, "X-CSRF-Token": freshCsrf },
+        body: payload,
+      });
+      data = await parseJson(response);
+    }
+  }
+
   if (!response.ok) {
+    if (response.status === 403 && data.code === "CSRF_INVALID") {
+      cachedCsrf = null;
+    }
     throw new ApiError(
-      String(data.error || "Sign in failed. Please check your credentials."),
+      String(data.error || fallbackError),
       response.status,
       typeof data.code === "string" ? data.code : undefined,
     );
   }
-  if (typeof data.csrf_token === "string") {
-    cachedCsrf = data.csrf_token;
-  }
+
+  cachedCsrf = typeof data.csrf_token === "string" ? data.csrf_token : null;
+  return data;
+}
+
+export async function accountLogin(identifier: string, password: string): Promise<AccountSessionResponse> {
+  const data = await accountPost(
+    "/login",
+    { username: identifier, password },
+    "Sign in failed. Please check your credentials.",
+  );
   return {
     user: (data.user as AccountSessionResponse["user"]) || null,
     csrf_token: String(data.csrf_token || ""),
@@ -104,20 +139,7 @@ export async function accountLogin(identifier: string, password: string): Promis
 }
 
 export async function accountLogout(): Promise<void> {
-  const csrf = await ensureCsrf();
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (csrf) headers["X-CSRF-Token"] = csrf;
-  const response = await fetch("/api/account/logout", {
-    method: "POST",
-    credentials: "same-origin",
-    headers,
-    body: JSON.stringify({}),
-  });
-  const data = await parseJson(response);
-  if (!response.ok) {
-    throw new ApiError(String(data.error || "Unable to sign out."), response.status);
-  }
-  cachedCsrf = typeof data.csrf_token === "string" ? data.csrf_token : null;
+  await accountPost("/logout", {}, "Unable to sign out.");
 }
 
 async function scoreRequest<T>(
@@ -155,12 +177,11 @@ async function scoreRequest<T>(
     cachedCsrf = null;
     const freshCsrf = await ensureCsrf();
     if (freshCsrf) {
-      headers["X-CSRF-Token"] = freshCsrf;
       response = await fetch(`/api/score${path}`, {
         method,
         credentials: "same-origin",
         cache: "no-store",
-        headers,
+        headers: { ...headers, "X-CSRF-Token": freshCsrf },
         body: payload,
       });
       data = await parseJson(response);

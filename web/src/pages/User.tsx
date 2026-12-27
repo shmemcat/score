@@ -19,6 +19,8 @@ export function User() {
   useEffect(() => {
     if (!user) {
       setStats(null);
+      setStatsError(null);
+      setStatsLoading(false);
       return;
     }
     setStatsLoading(true);
@@ -164,11 +166,11 @@ export function User() {
         </div>
       ) : null}
 
-      {statsLoading || !stats ? (
+      {statsLoading ? (
         <div className="state-card">
           <p className="muted-text">Loading stats…</p>
         </div>
-      ) : (
+      ) : stats ? (
         <>
           <section className="section-block" aria-labelledby="overall-stats-heading">
             <h2 id="overall-stats-heading">Overall Stats</h2>
@@ -226,7 +228,7 @@ export function User() {
             </div>
           </section>
         </>
-      )}
+      ) : null}
     </div>
   );
 }

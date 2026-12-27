@@ -108,6 +108,14 @@ export function ScoreEntryModal({
     });
   }
 
+  async function runSave(payload: Record<string, unknown>) {
+    try {
+      await onSave(payload);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Action failed. Please try again.");
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -117,7 +125,7 @@ export function ScoreEntryModal({
         setError("Enter valid whole numbers (or math like 500+300) for Base and Card scores.");
         return;
       }
-      await onSave({
+      await runSave({
         round: roundNumber,
         columnId: column.id,
         baseScore: parsedBase,
@@ -133,7 +141,7 @@ export function ScoreEntryModal({
     }
 
     if (preset === "golf") {
-      await onSave({
+      await runSave({
         round: roundNumber,
         columnId: column.id,
         rawScore: parsedValue,
@@ -142,7 +150,7 @@ export function ScoreEntryModal({
       return;
     }
 
-    await onSave({
+    await runSave({
       round: roundNumber,
       columnId: column.id,
       value: parsedValue,
@@ -151,11 +159,21 @@ export function ScoreEntryModal({
 
   async function handleClear() {
     setError(null);
-    await onSave({
+    await runSave({
       round: roundNumber,
       columnId: column.id,
       clear: true,
     });
+  }
+
+  async function handleShootMoon() {
+    if (!onShootMoon) return;
+    setError(null);
+    try {
+      await onShootMoon();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Action failed. Please try again.");
+    }
   }
 
   const quickChips =
@@ -336,13 +354,17 @@ export function ScoreEntryModal({
               type="button"
               className="btn btn-secondary btn-full moon-btn"
               disabled={busy}
-              onClick={() => void onShootMoon()}
+              onClick={() => void handleShootMoon()}
             >
               Shot the Moon (0 for {column.name}, +26 for everyone else)
             </button>
           ) : null}
 
-          {error ? <p className="form-error">{error}</p> : null}
+          {error ? (
+            <p className="form-error" role="alert">
+              {error}
+            </p>
+          ) : null}
 
           <div className="modal-actions">
             {existing ? (

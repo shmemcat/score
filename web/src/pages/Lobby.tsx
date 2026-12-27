@@ -71,6 +71,13 @@ export function Lobby() {
   const [renamingColId, setRenamingColId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
 
+  const codeRef = useRef<string>(code);
+  codeRef.current = code;
+  const lobbyIdRef = useRef<string | null>(null);
+  const loadedCodeRef = useRef<string | null>(null);
+  const loadSeqRef = useRef<number>(0);
+  const nonSilentSeqRef = useRef<number>(0);
+  const appliedLoadSeqRef = useRef<number>(0);
   const revisionRef = useRef<number>(0);
   const sheetScrollRef = useRef<HTMLDivElement | null>(null);
   const prevRoundCountRef = useRef<number>(0);
@@ -78,28 +85,69 @@ export function Lobby() {
   const load = useCallback(
     async (silent = false) => {
       if (!code) return;
+      const requestCode = code;
+      const seq = ++loadSeqRef.current;
+      const nonSilentSeq = silent ? nonSilentSeqRef.current : ++nonSilentSeqRef.current;
       if (!silent) setLoading(true);
       try {
-        const data = await fetchLobby(code);
+        const data = await fetchLobby(requestCode);
+        if (codeRef.current !== requestCode) return;
+        if (seq < appliedLoadSeqRef.current) return;
+        if (lobbyIdRef.current === data.id && data.revision < revisionRef.current) {
+          return;
+        }
+        appliedLoadSeqRef.current = seq;
+        lobbyIdRef.current = data.id;
+        loadedCodeRef.current = requestCode;
         revisionRef.current = data.revision;
         setLobby(data);
         setLoadError(null);
+        setLoading(false);
       } catch (err) {
-        if (!silent) {
+        if (codeRef.current !== requestCode) return;
+        if (!silent && nonSilentSeq === nonSilentSeqRef.current) {
           setLoadError(
             err instanceof ApiError ? err.message : "Could not load this scoresheet.",
           );
         }
       } finally {
-        if (!silent) setLoading(false);
+        if (!silent && nonSilentSeq === nonSilentSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [code],
   );
 
   useEffect(() => {
-    void load(false);
-  }, [load, user]);
+    if (loadedCodeRef.current === code) {
+      void load(true);
+    } else {
+      lobbyIdRef.current = null;
+      revisionRef.current = 0;
+      appliedLoadSeqRef.current = 0;
+      void load(false);
+    }
+  }, [code, load, user]);
+
+  // Clear stale claimable seat selection if another player claims or removes it concurrently
+  useEffect(() => {
+    if (
+      claimSeatId &&
+      (!lobby || !lobby.claimableSeats.some((seat) => seat.memberId === claimSeatId))
+    ) {
+      setClaimSeatId("");
+    }
+  }, [claimSeatId, lobby]);
+
+  // Auto-close active edit/manage/finish modals if lobby transitions to finished or closed
+  useEffect(() => {
+    if (lobby && lobby.status !== "active") {
+      setEditingCell(null);
+      setManageOpen(false);
+      setFinishConfirmOpen(false);
+    }
+  }, [lobby?.status]);
 
   // Keep newest round scrolled into view when rounds are added
   useEffect(() => {
@@ -153,20 +201,33 @@ export function Lobby() {
     };
   }, [code, load]);
 
-  async function runMutation(fn: () => Promise<LobbyView>, onDone?: (next: LobbyView) => void) {
+  async function runMutation(
+    fn: () => Promise<LobbyView>,
+    onDone?: (next: LobbyView) => void,
+  ): Promise<string | null> {
     setActionError(null);
     setBusy(true);
     try {
       const next = await fn();
-      revisionRef.current = next.revision;
-      setLobby(next);
+      if (lobbyIdRef.current !== next.id || next.revision >= revisionRef.current) {
+        lobbyIdRef.current = next.id;
+        revisionRef.current = next.revision;
+        setLobby(next);
+      }
       onDone?.(next);
+      return null;
     } catch (err) {
       if (err instanceof ApiError && err.lobby) {
-        revisionRef.current = err.lobby.revision;
-        setLobby(err.lobby);
+        if (lobbyIdRef.current !== err.lobby.id || err.lobby.revision >= revisionRef.current) {
+          lobbyIdRef.current = err.lobby.id;
+          revisionRef.current = err.lobby.revision;
+          setLobby(err.lobby);
+        }
       }
-      setActionError(err instanceof ApiError ? err.message : "Action failed. Please try again.");
+      const message =
+        err instanceof ApiError ? err.message : "Action failed. Please try again.";
+      setActionError(message);
+      return message;
     } finally {
       setBusy(false);
     }
@@ -182,13 +243,21 @@ export function Lobby() {
     }
     if (!user) saveDisplayName(effectiveName);
 
+    const activeClaimSeatId =
+      claimSeatId && lobby.claimableSeats.some((seat) => seat.memberId === claimSeatId)
+        ? claimSeatId
+        : "";
+    const effectiveTeamId = lobby.columns.some((col) => col.id === selectedTeamId)
+      ? selectedTeamId
+      : lobby.columns[0]?.id || "";
+
     const body: Record<string, unknown> = {
       ...(user ? {} : { displayName: effectiveName }),
     };
-    if (claimSeatId) {
-      body.claimMemberId = claimSeatId;
-    } else if (lobby.settings.scoringMode === "teams" && selectedTeamId) {
-      body.teamId = selectedTeamId;
+    if (activeClaimSeatId) {
+      body.claimMemberId = activeClaimSeatId;
+    } else if (lobby.settings.scoringMode === "teams" && effectiveTeamId) {
+      body.teamId = effectiveTeamId;
     }
     await runMutation(() => joinLobby(lobby.code, body), () => {
       setClaimSeatId("");
@@ -238,6 +307,14 @@ export function Lobby() {
   const activeRound = lobby.rounds[lobby.rounds.length - 1];
   const sortedColumns = [...lobby.columns].sort((a, b) => a.rank - b.rank);
   const winnerColumns = lobby.columns.filter((c) => lobby.winners.includes(c.id));
+  const activeClaimSeatId =
+    claimSeatId && lobby.claimableSeats.some((seat) => seat.memberId === claimSeatId)
+      ? claimSeatId
+      : "";
+  const effectiveTeamId = lobby.columns.some((col) => col.id === selectedTeamId)
+    ? selectedTeamId
+    : lobby.columns[0]?.id || "";
+  const hasOpenModal = Boolean(editingCell || manageOpen || finishConfirmOpen);
 
   return (
     <div className="lobby-page">
@@ -298,7 +375,10 @@ export function Lobby() {
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => setManageOpen(true)}
+              onClick={() => {
+                setActionError(null);
+                setManageOpen(true);
+              }}
             >
               Manage
             </button>
@@ -306,7 +386,7 @@ export function Lobby() {
         </div>
       </div>
 
-      {actionError ? (
+      {actionError && !hasOpenModal ? (
         <div className="alert-banner alert-error" role="alert">
           <span>{actionError}</span>
           <button type="button" onClick={() => setActionError(null)} aria-label="Dismiss error">
@@ -392,11 +472,11 @@ export function Lobby() {
               </div>
             )}
 
-            {lobby.settings.scoringMode === "teams" && !claimSeatId ? (
+            {lobby.settings.scoringMode === "teams" && !activeClaimSeatId ? (
               <label className="field">
                 <span>Team</span>
                 <select
-                  value={selectedTeamId || lobby.columns[0]?.id || ""}
+                  value={effectiveTeamId}
                   onChange={(e) => setSelectedTeamId(e.target.value)}
                 >
                   {lobby.columns.map((col) => (
@@ -409,7 +489,7 @@ export function Lobby() {
             ) : null}
 
             <button type="submit" className="btn btn-primary" disabled={busy}>
-              {busy ? "Joining…" : claimSeatId ? "Claim Seat & Join" : "Join Table"}
+              {busy ? "Joining…" : activeClaimSeatId ? "Claim Seat & Join" : "Join Table"}
             </button>
           </div>
         </form>
@@ -460,7 +540,10 @@ export function Lobby() {
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() => setFinishConfirmOpen(true)}
+            onClick={() => {
+              setActionError(null);
+              setFinishConfirmOpen(true);
+            }}
           >
             Finish Game
           </button>
@@ -579,13 +662,14 @@ export function Lobby() {
                               entry?.golfSetPenalty ? " is-penalized" : ""
                             }${entry?.shotMoon ? " is-moon" : ""}`}
                             disabled={!editable}
-                            onClick={() =>
+                            onClick={() => {
+                              setActionError(null);
                               setEditingCell({
                                 roundNumber: round.number,
                                 column: col,
                                 existing: entry,
-                              })
-                            }
+                              });
+                            }}
                             aria-label={`${col.name}, ${lobby.settings.roundLabel} ${round.number}: ${
                               entry ? entry.value : "empty"
                             }`}
@@ -647,7 +731,7 @@ export function Lobby() {
                     + Add {lobby.settings.roundLabel}
                   </button>
                 ) : null}
-                {lobby.rounds.length > 1 ? (
+                {lobby.rounds.length > 1 && (!lobby.settings.selfOnlyLock || isHost) ? (
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -675,7 +759,10 @@ export function Lobby() {
                 type="button"
                 className="btn btn-primary"
                 disabled={busy}
-                onClick={() => setFinishConfirmOpen(true)}
+                onClick={() => {
+                  setActionError(null);
+                  setFinishConfirmOpen(true);
+                }}
               >
                 Finish Game
               </button>
@@ -739,14 +826,15 @@ export function Lobby() {
                     type="button"
                     className="psc-total-btn"
                     disabled={!editable}
-                    onClick={() =>
-                      activeRound &&
+                    onClick={() => {
+                      if (!activeRound) return;
+                      setActionError(null);
                       setEditingCell({
                         roundNumber: activeRound.number,
                         column: col,
                         existing: latestEntry,
-                      })
-                    }
+                      });
+                    }}
                     title={editable ? "Tap to enter round score" : undefined}
                   >
                     <span className="psc-total">{col.total.toLocaleString()}</span>
@@ -787,7 +875,10 @@ export function Lobby() {
                 type="button"
                 className="btn btn-primary"
                 disabled={busy}
-                onClick={() => setFinishConfirmOpen(true)}
+                onClick={() => {
+                  setActionError(null);
+                  setFinishConfirmOpen(true);
+                }}
               >
                 Finish Game
               </button>
@@ -810,18 +901,27 @@ export function Lobby() {
             (!lobby.settings.selfOnlyLock || isHost)
           }
           busy={busy}
-          onClose={() => setEditingCell(null)}
+          onClose={() => {
+            setActionError(null);
+            setEditingCell(null);
+          }}
           onSave={async (payload) => {
-            await runMutation(
+            const errMsg = await runMutation(
               () => setRoundScore(lobby.code, payload),
               () => setEditingCell(null),
             );
+            if (errMsg) {
+              throw new Error(errMsg);
+            }
           }}
           onShootMoon={async () => {
-            await runMutation(
+            const errMsg = await runMutation(
               () => shootMoon(lobby.code, editingCell.roundNumber, editingCell.column.id),
               () => setEditingCell(null),
             );
+            if (errMsg) {
+              throw new Error(errMsg);
+            }
           }}
         />
       ) : null}
@@ -834,7 +934,10 @@ export function Lobby() {
           aria-modal="true"
           aria-label="Confirm finishing game"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setFinishConfirmOpen(false);
+            if (e.target === e.currentTarget) {
+              setActionError(null);
+              setFinishConfirmOpen(false);
+            }
           }}
         >
           <div className="modal-card confirm-modal">
@@ -843,6 +946,18 @@ export function Lobby() {
               This locks the scoresheet, declares the winner, and saves stats for all signed-in
               players.
             </p>
+            {actionError ? (
+              <div className="alert-banner alert-error" role="alert">
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  aria-label="Dismiss error"
+                >
+                  ✕
+                </button>
+              </div>
+            ) : null}
             <div className="podium-standings compact">
               {sortedColumns.map((col) => (
                 <div key={col.id} className="podium-row">
@@ -856,7 +971,10 @@ export function Lobby() {
               <button
                 type="button"
                 className="btn btn-ghost"
-                onClick={() => setFinishConfirmOpen(false)}
+                onClick={() => {
+                  setActionError(null);
+                  setFinishConfirmOpen(false);
+                }}
               >
                 Keep Playing
               </button>
@@ -886,7 +1004,10 @@ export function Lobby() {
           aria-modal="true"
           aria-label="Manage lobby"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setManageOpen(false);
+            if (e.target === e.currentTarget) {
+              setActionError(null);
+              setManageOpen(false);
+            }
           }}
         >
           <div className="modal-card manage-modal">
@@ -895,12 +1016,28 @@ export function Lobby() {
               <button
                 type="button"
                 className="icon-close-btn"
-                onClick={() => setManageOpen(false)}
+                onClick={() => {
+                  setActionError(null);
+                  setManageOpen(false);
+                }}
                 aria-label="Close manage dialog"
               >
                 ✕
               </button>
             </div>
+
+            {actionError ? (
+              <div className="alert-banner alert-error" role="alert">
+                <span>{actionError}</span>
+                <button
+                  type="button"
+                  onClick={() => setActionError(null)}
+                  aria-label="Dismiss error"
+                >
+                  ✕
+                </button>
+              </div>
+            ) : null}
 
             {isHost ? (
               <div className="manage-section">

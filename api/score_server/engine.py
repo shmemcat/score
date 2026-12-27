@@ -478,7 +478,9 @@ def add_round(payload: dict[str, Any], *, caller_key: str) -> dict[str, Any]:
 
 def delete_last_round(payload: dict[str, Any], *, caller_key: str) -> None:
     _require_active(payload)
-    _require_member(payload, caller_key)
+    member = _require_member(payload, caller_key)
+    if payload["settings"].get("selfOnlyLock", False) and member["id"] != payload["hostMemberId"]:
+        raise PermissionError("Only the lobby host can remove a round while self-only lock is enabled.")
     if len(payload["rounds"]) <= 1:
         raise ValueError("Cannot delete the first round.")
     payload["rounds"].pop()
