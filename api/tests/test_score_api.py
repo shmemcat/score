@@ -1197,3 +1197,331 @@ def test_malformed_websocket_upgrade_returns_400_and_never_leaks_eio_sessions(tm
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_self_only_lock_blocks_non_host_team_reassignment(env):
+    _app, client, _accounts = env
+    create = client.post(
+        "/api/score/lobbies",
+        json={
+            "preset": "hand_and_foot",
+            "scoringMode": "teams",
+            "teams": ["Us", "Them"],
+            "selfOnlyLock": True,
+        },
+        headers=account_headers("alice"),
+    )
+    assert create.status_code == 201
+    lobby = create.get_json()["lobby"]
+    code = lobby["code"]
+    us_id, them_id = [c["id"] for c in lobby["columns"]]
+
+    join = client.post(
+        f"/api/score/lobbies/{code}/join",
+        json={"teamId": them_id},
+        headers=account_headers("bob"),
+    )
+    assert join.status_code == 200
+    bob_id = join.get_json()["lobby"]["me"]["memberId"]
+
+    # Non-host Bob cannot move himself onto Us while selfOnlyLock is enabled
+    blocked = client.post(
+        f"/api/score/lobbies/{code}/members/{bob_id}/team",
+        json={"teamId": us_id},
+        headers=account_headers("bob"),
+    )
+    assert blocked.status_code == 403
+    assert blocked.get_json()["code"] == "FORBIDDEN"
+
+    # Bob is still blocked from editing Us's scores
+    score_blocked = client.post(
+        f"/api/score/lobbies/{code}/scores",
+        json={"round": 1, "columnId": us_id, "baseScore": 100, "cardScore": 50},
+        headers=account_headers("bob"),
+    )
+    assert score_blocked.status_code == 403
+
+    # Host Alice can still reassign Bob to Us
+    host_move = client.post(
+        f"/api/score/lobbies/{code}/members/{bob_id}/team",
+        json={"teamId": us_id},
+        headers=account_headers("alice"),
+    )
+    assert host_move.status_code == 200
+    us_col = next(c for c in host_move.get_json()["lobby"]["columns"] if c["id"] == us_id)
+    assert any(m["id"] == bob_id for m in us_col["members"])
+
+    # Once selfOnlyLock is disabled, Bob can move himself back, but still cannot move Alice
+    alice_id = lobby["me"]["memberId"]
+    client.post(
+        f"/api/score/lobbies/{code}/settings",
+        json={"selfOnlyLock": False},
+        headers=account_headers("alice"),
+    )
+    self_move = client.post(
+        f"/api/score/lobbies/{code}/members/{bob_id}/team",
+        json={"teamId": them_id},
+        headers=account_headers("bob"),
+    )
+    assert self_move.status_code == 200
+    move_host = client.post(
+        f"/api/score/lobbies/{code}/members/{alice_id}/team",
+        json={"teamId": them_id},
+        headers=account_headers("bob"),
+    )
+    assert move_host.status_code == 403
+
+
+def test_self_only_lock_blocks_non_host_overriding_went_out_in_hf_and_golf(env):
+    _app, client, _accounts = env
+
+    # 1. Hand & Foot
+    hf_create = client.post(
+        "/api/score/lobbies",
+        json={"preset": "hand_and_foot", "scoringMode": "individual", "selfOnlyLock": True},
+        headers=account_headers("alice"),
+    )
+    hf_lobby = hf_create.get_json()["lobby"]
+    hf_code = hf_lobby["code"]
+    hf_join = client.post(f"/api/score/lobbies/{hf_code}/join", json={}, headers=account_headers("bob"))
+    alice_hf, bob_hf = [c["id"] for c in hf_join.get_json()["lobby"]["columns"]]
+
+    # Alice goes out in Round 1 (500 + 200 + 100 = 800)
+    r1_alice = client.post(
+        f"/api/score/lobbies/{hf_code}/scores",
+        json={"round": 1, "columnId": alice_hf, "baseScore": 500, "cardScore": 200, "wentOut": True},
+        headers=account_headers("alice"),
+    )
+    assert r1_alice.status_code == 200
+    assert r1_alice.get_json()["lobby"]["rounds"][0]["scores"][alice_hf]["value"] == 800
+
+    # Non-host Bob cannot steal wentOut in Round 1 while selfOnlyLock is active
+    r1_bob_steal = client.post(
+        f"/api/score/lobbies/{hf_code}/scores",
+        json={"round": 1, "columnId": bob_hf, "baseScore": 0, "cardScore": 100, "wentOut": True},
+        headers=account_headers("bob"),
+    )
+    assert r1_bob_steal.status_code == 403
+    assert r1_bob_steal.get_json()["code"] == "FORBIDDEN"
+
+    # Alice's wentOut and total (800) remain intact
+    hf_state = client.get(f"/api/score/lobbies/{hf_code}", headers=account_headers("alice")).get_json()["lobby"]
+    assert hf_state["rounds"][0]["scores"][alice_hf]["wentOut"] is True
+    assert hf_state["rounds"][0]["scores"][alice_hf]["value"] == 800
+
+    # Bob can still score Round 1 with wentOut=False
+    r1_bob_ok = client.post(
+        f"/api/score/lobbies/{hf_code}/scores",
+        json={"round": 1, "columnId": bob_hf, "baseScore": 0, "cardScore": 100, "wentOut": False},
+        headers=account_headers("bob"),
+    )
+    assert r1_bob_ok.status_code == 200
+
+    # On Round 2 (nobody went out yet), Bob can mark himself wentOut and update his own entry
+    r2_bob = client.post(
+        f"/api/score/lobbies/{hf_code}/scores",
+        json={"round": 2, "columnId": bob_hf, "baseScore": 300, "cardScore": 100, "wentOut": True},
+        headers=account_headers("bob"),
+    )
+    assert r2_bob.status_code == 200
+    r2_bob_edit = client.post(
+        f"/api/score/lobbies/{hf_code}/scores",
+        json={"round": 2, "columnId": bob_hf, "baseScore": 300, "cardScore": 150, "wentOut": True},
+        headers=account_headers("bob"),
+    )
+    assert r2_bob_edit.status_code == 200
+
+    # Host Alice can still override wentOut on Round 2
+    r2_host = client.post(
+        f"/api/score/lobbies/{hf_code}/scores",
+        json={"round": 2, "columnId": alice_hf, "baseScore": 500, "cardScore": 50, "wentOut": True},
+        headers=account_headers("alice"),
+    )
+    assert r2_host.status_code == 200
+    r2_scores = r2_host.get_json()["lobby"]["rounds"][1]["scores"]
+    assert r2_scores[alice_hf]["wentOut"] is True
+    assert r2_scores[bob_hf]["wentOut"] is False
+
+    # 2. Golf
+    g_create = client.post(
+        "/api/score/lobbies",
+        json={"preset": "golf", "players": ["Carol"], "selfOnlyLock": True},
+        headers=account_headers("alice"),
+    )
+    g_code = g_create.get_json()["lobby"]["code"]
+    g_join = client.post(f"/api/score/lobbies/{g_code}/join", json={}, headers=account_headers("bob"))
+    alice_g, carol_g, bob_g = [c["id"] for c in g_join.get_json()["lobby"]["columns"]]
+
+    client.post(
+        f"/api/score/lobbies/{g_code}/scores",
+        json={"round": 1, "columnId": alice_g, "rawScore": 8, "wentOut": True},
+        headers=account_headers("alice"),
+    )
+    client.post(
+        f"/api/score/lobbies/{g_code}/scores",
+        json={"round": 1, "columnId": carol_g, "rawScore": 5, "wentOut": False},
+        headers=account_headers("alice"),
+    )
+
+    # Non-host Bob cannot steal wentOut to strip Alice's +10 Golf set penalty
+    g_steal = client.post(
+        f"/api/score/lobbies/{g_code}/scores",
+        json={"round": 1, "columnId": bob_g, "rawScore": 9, "wentOut": True},
+        headers=account_headers("bob"),
+    )
+    assert g_steal.status_code == 403
+    assert g_steal.get_json()["code"] == "FORBIDDEN"
+
+    g_state = client.get(f"/api/score/lobbies/{g_code}", headers=account_headers("alice")).get_json()["lobby"]
+    assert g_state["rounds"][0]["scores"][alice_g]["wentOut"] is True
+    assert g_state["rounds"][0]["scores"][alice_g]["golfSetPenalty"] == 10
+    assert g_state["rounds"][0]["scores"][alice_g]["value"] == 18
+
+
+def test_self_only_lock_blocks_non_host_finish_game(env):
+    _app, client, _accounts = env
+    create = client.post(
+        "/api/score/lobbies",
+        json={"preset": "clear_the_deck", "selfOnlyLock": True},
+        headers=account_headers("alice"),
+    )
+    code = create.get_json()["lobby"]["code"]
+    join = client.post(f"/api/score/lobbies/{code}/join", json={}, headers=account_headers("bob"))
+    bob_col = join.get_json()["lobby"]["columns"][1]["id"]
+    client.post(
+        f"/api/score/lobbies/{code}/scores",
+        json={"round": 1, "columnId": bob_col, "value": 0},
+        headers=account_headers("bob"),
+    )
+
+    # Non-host Bob cannot finish/lock the game while selfOnlyLock is enabled
+    blocked = client.post(
+        f"/api/score/lobbies/{code}/finish",
+        json={},
+        headers=account_headers("bob"),
+    )
+    assert blocked.status_code == 403
+    assert blocked.get_json()["code"] == "FORBIDDEN"
+
+    state = client.get(f"/api/score/lobbies/{code}", headers=account_headers("alice")).get_json()["lobby"]
+    assert state["status"] == "active"
+    bob_stats = client.get("/api/score/stats", headers=account_headers("bob")).get_json()
+    assert bob_stats["overall"]["gamesPlayed"] == 0
+
+    # Host Alice can finish the game
+    finished = client.post(
+        f"/api/score/lobbies/{code}/finish",
+        json={},
+        headers=account_headers("alice"),
+    )
+    assert finished.status_code == 200
+    assert finished.get_json()["lobby"]["status"] == "finished"
+
+
+def test_expected_revision_protects_structural_mutations_while_scores_stay_concurrent(env):
+    _app, client, _accounts = env
+    create = client.post(
+        "/api/score/lobbies",
+        json={"preset": "clear_the_deck"},
+        headers=account_headers("alice"),
+    )
+    code = create.get_json()["lobby"]["code"]
+    join = client.post(f"/api/score/lobbies/{code}/join", json={}, headers=account_headers("bob"))
+    alice_col, bob_col = [c["id"] for c in join.get_json()["lobby"]["columns"]]
+
+    # Score Round 1 & Round 2, then add empty Round 3
+    client.post(f"/api/score/lobbies/{code}/scores", json={"round": 1, "columnId": alice_col, "value": 10}, headers=account_headers("alice"))
+    client.post(f"/api/score/lobbies/{code}/scores", json={"round": 2, "columnId": alice_col, "value": 25}, headers=account_headers("alice"))
+    r3 = client.post(f"/api/score/lobbies/{code}/rounds", json={}, headers=account_headers("alice")).get_json()["lobby"]
+    stale_rev = r3["revision"]
+    assert len(r3["rounds"]) == 3
+
+    # Bob removes empty Round 3 with matching expectedRevision -> 200
+    del1 = client.post(
+        f"/api/score/lobbies/{code}/rounds/delete-last",
+        json={"expectedRevision": stale_rev},
+        headers=account_headers("bob"),
+    )
+    assert del1.status_code == 200
+    assert len(del1.get_json()["lobby"]["rounds"]) == 2
+
+    # Alice's concurrent deleteLastRound with stale expectedRevision -> 409 STALE_REVISION (Round 2 preserved!)
+    del2 = client.post(
+        f"/api/score/lobbies/{code}/rounds/delete-last",
+        json={"expectedRevision": stale_rev},
+        headers=account_headers("alice"),
+    )
+    assert del2.status_code == 409
+    assert del2.get_json()["code"] == "STALE_REVISION"
+    assert len(del2.get_json()["lobby"]["rounds"]) == 2
+    assert del2.get_json()["lobby"]["rounds"][1]["scores"][alice_col]["value"] == 25
+
+    # Stale finishLobby also returns 409
+    stale_finish = client.post(
+        f"/api/score/lobbies/{code}/finish",
+        json={"expectedRevision": stale_rev},
+        headers=account_headers("alice"),
+    )
+    assert stale_finish.status_code == 409
+    assert stale_finish.get_json()["code"] == "STALE_REVISION"
+
+    # Concurrent score entry without expectedRevision still succeeds
+    bob_score = client.post(
+        f"/api/score/lobbies/{code}/scores",
+        json={"round": 2, "columnId": bob_col, "value": 12},
+        headers=account_headers("bob"),
+    )
+    assert bob_score.status_code == 200
+
+
+def test_explicit_json_null_display_name_and_bespoke_title_rejected(env):
+    _app, client, _accounts = env
+    g_headers = guest_headers("guest_null_check_123456")
+
+    # Both null
+    res_both = client.post(
+        "/api/score/lobbies",
+        json={"preset": "bespoke", "title": None, "displayName": None},
+        headers=g_headers,
+    )
+    assert res_both.status_code == 400
+
+    # Title null with valid displayName
+    res_title = client.post(
+        "/api/score/lobbies",
+        json={"preset": "bespoke", "title": None, "displayName": "Alice"},
+        headers=g_headers,
+    )
+    assert res_title.status_code == 400
+
+    # displayName null with valid title
+    res_name = client.post(
+        "/api/score/lobbies",
+        json={"preset": "bespoke", "title": "Custom Night", "displayName": None},
+        headers=g_headers,
+    )
+    assert res_name.status_code == 400
+
+    # Valid lobby creation, then guest join with explicit displayName: null -> 400
+    created = client.post(
+        "/api/score/lobbies",
+        json={"preset": "bespoke", "title": "Custom Night", "displayName": "HostGuest"},
+        headers=g_headers,
+    )
+    assert created.status_code == 201
+    code = created.get_json()["lobby"]["code"]
+
+    join_null = client.post(
+        f"/api/score/lobbies/{code}/join",
+        json={"displayName": None},
+        headers=guest_headers("guest_join_null_1234567"),
+    )
+    assert join_null.status_code == 400
+
+    # Null columnId on score mutation -> 400
+    score_null_col = client.post(
+        f"/api/score/lobbies/{code}/scores",
+        json={"round": 1, "columnId": None, "value": 5},
+        headers=g_headers,
+    )
+    assert score_null_col.status_code == 400

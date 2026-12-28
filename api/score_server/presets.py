@@ -136,7 +136,7 @@ def build_lobby_config(preset_id: str, raw: dict[str, Any]) -> tuple[str, dict[s
     spec = PRESETS[preset_id]
 
     if preset_id == "bespoke":
-        title = str(raw.get("title", "")).strip()
+        title = str(raw.get("title") or "").strip()
         if not title:
             raise ValueError("Enter a game name for a custom scoresheet.")
         if len(title) > 48:

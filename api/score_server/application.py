@@ -553,7 +553,7 @@ def create_app(config=None, *, accounts=None):
         creator_name = (
             identity.username
             if identity is not None
-            else str(body.get("displayName", "")).strip()
+            else str(body.get("displayName") or "").strip()
         )
         creator_icon = identity.profile_icon if identity is not None else "user"
         creator_account_id = identity.id if identity is not None else None
@@ -718,7 +718,7 @@ def create_app(config=None, *, accounts=None):
             name = (
                 identity.username
                 if identity is not None
-                else str(body.get("displayName", "")).strip()
+                else str(body.get("displayName") or "").strip()
             )
             icon = identity.profile_icon if identity is not None else "user"
             uid = identity.id if identity is not None else None
@@ -808,7 +808,7 @@ def create_app(config=None, *, accounts=None):
                 data,
                 caller_key=caller_key,
                 round_number=body.get("round"),
-                column_id=str(body.get("columnId", "")),
+                column_id=str(body.get("columnId") or ""),
                 data=body,
             )
         return _mutate_lobby(ref, "set_score", mutate)
@@ -819,7 +819,7 @@ def create_app(config=None, *, accounts=None):
             engine.adjust_score(
                 data,
                 caller_key=caller_key,
-                column_id=str(body.get("columnId", "")),
+                column_id=str(body.get("columnId") or ""),
                 delta=body.get("delta"),
                 round_number=body.get("round"),
             )
@@ -832,7 +832,7 @@ def create_app(config=None, *, accounts=None):
                 data,
                 caller_key=caller_key,
                 round_number=body.get("round"),
-                column_id=str(body.get("columnId", "")),
+                column_id=str(body.get("columnId") or ""),
             )
         return _mutate_lobby(ref, "shoot_moon", mutate)
 

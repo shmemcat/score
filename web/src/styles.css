@@ -180,6 +180,7 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  flex-shrink: 0;
   font-family: "Bitter", Georgia, serif;
   font-size: 19px;
   font-weight: 700;
@@ -201,12 +202,14 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 18px;
+  min-width: 0;
 }
 
 .theme-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   width: 30px;
   height: 30px;
   color: var(--accent);
@@ -247,12 +250,20 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   font-weight: 600;
   color: var(--text);
 }
 
+.nav-account > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nav-account-icon {
   display: inline-flex;
+  flex-shrink: 0;
   color: var(--accent);
 }
 
@@ -475,7 +486,7 @@ select:focus-visible {
 /* Open lobbies */
 .open-lobbies-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -660,7 +671,7 @@ select:focus-visible {
 
 .form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -725,6 +736,11 @@ select:focus-visible {
   align-items: center;
 }
 
+.inline-add-row input,
+.inline-add-row select {
+  min-width: 0;
+}
+
 .draft-chips,
 .claim-chips {
   display: flex;
@@ -757,7 +773,7 @@ select:focus-visible {
 
 .team-draft-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
   gap: 10px;
   align-items: center;
 }
@@ -1294,7 +1310,7 @@ select:focus-visible {
 
 .player-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -1746,11 +1762,13 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 14px;
 }
 
 .manage-member-row select {
+  max-width: 100%;
   padding: 4px 8px;
   border-radius: 8px;
   background: var(--surface);
@@ -1884,7 +1902,7 @@ select:focus-visible {
 
 .preset-stats-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -1938,6 +1956,20 @@ select:focus-visible {
 }
 
 @media (max-width: 640px) {
+  .site-shell {
+    width: calc(100% - 28px);
+  }
+  .nav-actions {
+    gap: 12px;
+  }
+  .inline-add-row {
+    flex-wrap: wrap;
+  }
+  .inline-add-row input,
+  .inline-add-row select {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
   .preset-picker-anchor {
     max-width: none;
   }

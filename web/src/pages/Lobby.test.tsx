@@ -9,9 +9,11 @@ const mockFetchLobby = vi.fn();
 const mockJoinLobby = vi.fn();
 const mockAddOfflinePlayer = vi.fn();
 const mockAddRound = vi.fn();
+const mockDeleteLastRound = vi.fn();
 const mockRemoveColumn = vi.fn();
 const mockSetRoundScore = vi.fn();
 const mockFinishLobby = vi.fn();
+const mockCloseLobby = vi.fn();
 const mockUpdateLobbySettings = vi.fn();
 
 let accountState: {
@@ -55,9 +57,11 @@ vi.mock("../lib/api", async () => {
     joinLobby: (...args: unknown[]) => mockJoinLobby(...args),
     addOfflinePlayer: (...args: unknown[]) => mockAddOfflinePlayer(...args),
     addRound: (...args: unknown[]) => mockAddRound(...args),
+    deleteLastRound: (...args: unknown[]) => mockDeleteLastRound(...args),
     removeColumn: (...args: unknown[]) => mockRemoveColumn(...args),
     setRoundScore: (...args: unknown[]) => mockSetRoundScore(...args),
     finishLobby: (...args: unknown[]) => mockFinishLobby(...args),
+    closeLobby: (...args: unknown[]) => mockCloseLobby(...args),
     updateLobbySettings: (...args: unknown[]) => mockUpdateLobbySettings(...args),
   };
 });
@@ -529,7 +533,7 @@ describe("Lobby regressions", () => {
     fireEvent.click(removeButtons[1]);
 
     await waitFor(() => {
-      expect(mockRemoveColumn).toHaveBeenCalledWith("1234", "team-3");
+      expect(mockRemoveColumn).toHaveBeenCalledWith("1234", "team-3", 1);
       expect(within(manageDialog).getAllByRole("button", { name: "Remove" })).toHaveLength(1);
     });
 
@@ -543,6 +547,134 @@ describe("Lobby regressions", () => {
 
     await waitFor(() => {
       expect(mockAddOfflinePlayer).toHaveBeenCalledWith("1234", "GuestPat", "team-1");
+    });
+  });
+
+  it("hides Finish Game buttons and Manage team reassignment select for non-hosts when selfOnlyLock is enabled", async () => {
+    const lockedTeamNonHost = makeLobby({
+      revision: 4,
+      settings: {
+        ...makeLobby().settings,
+        scoringMode: "teams",
+        selfOnlyLock: true,
+      },
+      endCondition: { met: true, reason: "Target score reached." },
+      columns: [
+        {
+          id: "team-us",
+          name: "Us",
+          color: "#c6a6b0",
+          members: [
+            { id: "m-1", name: "Alice", profileIcon: "user", offline: false, isHost: true, isYou: false, signedIn: false },
+          ],
+          total: 100,
+          rank: 1,
+          canEdit: false,
+        },
+        {
+          id: "team-them",
+          name: "Them",
+          color: "#d2b477",
+          members: [
+            { id: "m-2", name: "Bob", profileIcon: "user", offline: false, isHost: false, isYou: true, signedIn: false },
+          ],
+          total: 80,
+          rank: 2,
+          canEdit: true,
+        },
+      ],
+      me: { memberId: "m-2", name: "Bob", isHost: false, columnId: "team-them" },
+    });
+    mockFetchLobby.mockResolvedValue(lockedTeamNonHost);
+
+    renderLobby();
+    await screen.findByRole("heading", { name: "Clear the Deck" });
+
+    // Grid view & end-condition banner: no Finish Game buttons for non-host
+    expect(screen.queryByRole("button", { name: "Finish Game" })).toBeNull();
+
+    // Cards view: also no Finish Game button
+    fireEvent.click(screen.getByRole("button", { name: "Cards" }));
+    expect(screen.queryByRole("button", { name: "Finish Game" })).toBeNull();
+
+    // Manage modal: team reassignment dropdown is hidden for non-host when selfOnlyLock is enabled
+    fireEvent.click(screen.getByRole("button", { name: "Manage" }));
+    const manageDialog = screen.getByRole("dialog", { name: "Manage lobby" });
+    expect(within(manageDialog).queryByLabelText("Move Bob to team")).toBeNull();
+  });
+
+  it("passes expectedRevision on structural mutations and refreshes on 409 STALE_REVISION", async () => {
+    const rev5 = makeLobby({
+      revision: 5,
+      rounds: [
+        { number: 1, scores: { "col-1": { value: 10 } } },
+        { number: 2, scores: { "col-1": { value: 20 } } },
+        { number: 3, scores: {} },
+      ],
+    });
+    const rev6AfterRemoteDelete = makeLobby({
+      revision: 6,
+      rounds: [
+        { number: 1, scores: { "col-1": { value: 10 } } },
+        { number: 2, scores: { "col-1": { value: 20 } } },
+      ],
+    });
+    const rev7AfterAdd = makeLobby({
+      revision: 7,
+      rounds: [
+        { number: 1, scores: { "col-1": { value: 10 } } },
+        { number: 2, scores: { "col-1": { value: 20 } } },
+        { number: 3, scores: {} },
+      ],
+    });
+    const rev8Finished = makeLobby({
+      revision: 8,
+      status: "finished",
+      winners: ["col-1"],
+    });
+
+    mockFetchLobby.mockResolvedValue(rev5);
+    mockDeleteLastRound.mockRejectedValueOnce(
+      new ApiError("Scoresheet was updated by someone else. Refreshing.", 409, "STALE_REVISION", rev6AfterRemoteDelete),
+    );
+    mockAddRound.mockResolvedValueOnce(rev7AfterAdd);
+    mockCloseLobby.mockRejectedValueOnce(new ApiError("Close canceled", 409));
+    mockFinishLobby.mockResolvedValueOnce(rev8Finished);
+
+    renderLobby();
+    await screen.findByText("R3");
+
+    // Stale deleteLastRound sends revision 5, receives 409 + fresh rev 6 LobbyView (R2 intact, R3 gone)
+    fireEvent.click(screen.getByRole("button", { name: /Remove last round/i }));
+    await waitFor(() => {
+      expect(mockDeleteLastRound).toHaveBeenCalledWith("1234", 5);
+      expect(screen.queryByText("R3")).toBeNull();
+      expect(screen.getByText("R2")).toBeTruthy();
+    });
+
+    // Next addRound sends updated revision 6
+    fireEvent.click(screen.getByRole("button", { name: "+ Add Round" }));
+    await waitFor(() => {
+      expect(mockAddRound).toHaveBeenCalledWith("1234", 6);
+      expect(screen.getByText("R3")).toBeTruthy();
+    });
+
+    // Close Lobby in Manage sends revision 7
+    fireEvent.click(screen.getByRole("button", { name: "Manage" }));
+    const manageDialog = screen.getByRole("dialog", { name: "Manage lobby" });
+    fireEvent.click(within(manageDialog).getByRole("button", { name: "Close Lobby" }));
+    await waitFor(() => {
+      expect(mockCloseLobby).toHaveBeenCalledWith("1234", 7);
+    });
+    fireEvent.click(within(manageDialog).getByRole("button", { name: "Close manage dialog" }));
+
+    // Confirm & Finish sends revision 7
+    fireEvent.click(screen.getByRole("button", { name: "Finish Game" }));
+    const finishDialog = screen.getByRole("dialog", { name: "Confirm finishing game" });
+    fireEvent.click(within(finishDialog).getByRole("button", { name: "Confirm & Finish" }));
+    await waitFor(() => {
+      expect(mockFinishLobby).toHaveBeenCalledWith("1234", 7);
+      expect(screen.getByText("Game Complete")).toBeTruthy();
     });
   });
 });

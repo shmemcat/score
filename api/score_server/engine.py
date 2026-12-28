@@ -414,8 +414,13 @@ def assign_member_team(
     caller = _require_member(payload, caller_key)
     if payload["settings"]["scoringMode"] != "teams":
         raise ValueError("Team assignment is only available in team mode.")
-    if caller["id"] != payload["hostMemberId"] and caller["id"] != member_id:
-        raise PermissionError("Only the host can move other players between teams.")
+    if caller["id"] != payload["hostMemberId"]:
+        if payload["settings"].get("selfOnlyLock", False):
+            raise PermissionError(
+                "Only the lobby host can change teams while self-only lock is enabled."
+            )
+        if caller["id"] != member_id:
+            raise PermissionError("Only the host can move other players between teams.")
     target_member = find_member_by_id(payload, member_id)
     target_team = find_column(payload, team_id)
     if target_member is None or target_team is None:
@@ -517,6 +522,17 @@ def set_round_score(
         )
         went_out = bool(data.get("wentOut", False))
         if went_out:
+            if (
+                payload["settings"].get("selfOnlyLock", False)
+                and member["id"] != payload["hostMemberId"]
+                and any(
+                    other_id != column_id and other_entry.get("wentOut")
+                    for other_id, other_entry in round_obj["scores"].items()
+                )
+            ):
+                raise PermissionError(
+                    "Only the lobby host can change who went out while self-only lock is enabled."
+                )
             for other_id, other_entry in round_obj["scores"].items():
                 if other_id != column_id:
                     other_entry["wentOut"] = False
@@ -541,6 +557,17 @@ def set_round_score(
             card_score = value
             went_out = False
         if went_out:
+            if (
+                payload["settings"].get("selfOnlyLock", False)
+                and member["id"] != payload["hostMemberId"]
+                and any(
+                    other_id != column_id and other_entry.get("wentOut")
+                    for other_id, other_entry in round_obj["scores"].items()
+                )
+            ):
+                raise PermissionError(
+                    "Only the lobby host can change who went out while self-only lock is enabled."
+                )
             for other_id, other_entry in round_obj["scores"].items():
                 if other_id != column_id:
                     other_entry["wentOut"] = False
@@ -717,7 +744,11 @@ def evaluate_end_condition(payload: dict[str, Any]) -> dict[str, Any]:
 def finish_game(payload: dict[str, Any], *, caller_key: str) -> list[dict[str, Any]]:
     """Lock the scoresheet and return normalized per-signed-in-user result records."""
     _require_active(payload)
-    _require_member(payload, caller_key)
+    member = _require_member(payload, caller_key)
+    if payload["settings"].get("selfOnlyLock", False) and member["id"] != payload["hostMemberId"]:
+        raise PermissionError(
+            "Only the lobby host can finish the game while self-only lock is enabled."
+        )
     if not payload["columns"]:
         raise ValueError("Add at least one player before finishing.")
 

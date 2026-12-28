@@ -150,4 +150,76 @@ describe("ScoreEntryModal", () => {
     fireEvent.click(screen.getByRole("button", { name: /Shot the Moon/i }));
     expect((await screen.findByRole("alert")).textContent).toContain("Moon locked.");
   });
+
+  it("preserves trailing +/- and lone '-' expressions when tapping quick chips", () => {
+    const { unmount } = render(
+      <ScoreEntryModal
+        preset="hand_and_foot"
+        roundLabel="Round"
+        roundNumber={1}
+        column={sampleColumn}
+        busy={false}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+
+    const baseInput = screen.getByLabelText("Base score") as HTMLInputElement;
+
+    // 500 -> tap "+" ("500+") -> tap "+300" => "800"
+    fireEvent.change(baseInput, { target: { value: "500" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add operator" }));
+    expect(baseInput.value).toBe("500+");
+    fireEvent.click(screen.getByRole("button", { name: "+300" }));
+    expect(baseInput.value).toBe("800");
+
+    // 800 -> tap "−" ("800-") -> tap "+300" => "500"
+    fireEvent.click(screen.getByRole("button", { name: "Subtract operator" }));
+    expect(baseInput.value).toBe("800-");
+    fireEvent.click(screen.getByRole("button", { name: "+300" }));
+    expect(baseInput.value).toBe("500");
+
+    // 500 -> tap "−" ("500-") -> tap "-100" => "400"
+    fireEvent.click(screen.getByRole("button", { name: "Subtract operator" }));
+    expect(baseInput.value).toBe("500-");
+    fireEvent.click(screen.getByRole("button", { name: "-100" }));
+    expect(baseInput.value).toBe("400");
+
+    // Clear to empty -> tap "−" ("-") -> tap "+50" => "-50"
+    fireEvent.change(baseInput, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Subtract operator" }));
+    expect(baseInput.value).toBe("-");
+    fireEvent.click(screen.getByRole("button", { name: "+50" }));
+    expect(baseInput.value).toBe("-50");
+    unmount();
+
+    // Standard / Golf modal: lone "-" + "+5" => "-5", and "10+" + "+5" => "15"
+    render(
+      <ScoreEntryModal
+        preset="golf"
+        roundLabel="Hole"
+        roundNumber={1}
+        column={sampleColumn}
+        busy={false}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    const scoreInput = screen.getByLabelText("Score value") as HTMLInputElement;
+    fireEvent.click(screen.getByRole("button", { name: "Subtract operator" }));
+    expect(scoreInput.value).toBe("-");
+    fireEvent.click(screen.getByRole("button", { name: "+5" }));
+    expect(scoreInput.value).toBe("-5");
+
+    fireEvent.change(scoreInput, { target: { value: "10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add operator" }));
+    expect(scoreInput.value).toBe("10+");
+    fireEvent.click(screen.getByRole("button", { name: "+5" }));
+    expect(scoreInput.value).toBe("15");
+
+    fireEvent.click(screen.getByRole("button", { name: "Subtract operator" }));
+    expect(scoreInput.value).toBe("15-");
+    fireEvent.click(screen.getByRole("button", { name: "+5" }));
+    expect(scoreInput.value).toBe("10");
+  });
 });

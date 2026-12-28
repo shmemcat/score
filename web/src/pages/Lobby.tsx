@@ -147,8 +147,10 @@ export function Lobby() {
       setEditingCell(null);
       setManageOpen(false);
       setFinishConfirmOpen(false);
+    } else if (lobby && lobby.settings.selfOnlyLock && !lobby.me?.isHost) {
+      setFinishConfirmOpen(false);
     }
-  }, [lobby?.status]);
+  }, [lobby?.status, lobby?.settings.selfOnlyLock, lobby?.me?.isHost]);
 
   // Keep newest round scrolled into view when rounds are added
   useEffect(() => {
@@ -539,18 +541,24 @@ export function Lobby() {
         <div className="alert-banner alert-finish" role="status">
           <div>
             <strong>{lobby.endCondition.reason}</strong>
-            <span> Review the final scores for any typos, then finish to record stats.</span>
+            <span>
+              {!lobby.settings.selfOnlyLock || isHost
+                ? " Review the final scores for any typos, then finish to record stats."
+                : " Waiting for the host to review final scores and finish the game."}
+            </span>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => {
-              setActionError(null);
-              setFinishConfirmOpen(true);
-            }}
-          >
-            Finish Game
-          </button>
+          {!lobby.settings.selfOnlyLock || isHost ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                setActionError(null);
+                setFinishConfirmOpen(true);
+              }}
+            >
+              Finish Game
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -730,7 +738,7 @@ export function Lobby() {
                     type="button"
                     className="btn btn-secondary"
                     disabled={busy}
-                    onClick={() => void runMutation(() => addRound(lobby.code))}
+                    onClick={() => void runMutation(() => addRound(lobby.code, lobby.revision))}
                   >
                     + Add {lobby.settings.roundLabel}
                   </button>
@@ -751,7 +759,7 @@ export function Lobby() {
                       ) {
                         return;
                       }
-                      void runMutation(() => deleteLastRound(lobby.code));
+                      void runMutation(() => deleteLastRound(lobby.code, lobby.revision));
                     }}
                   >
                     Remove last {lobby.settings.roundLabel.toLowerCase()}
@@ -759,17 +767,19 @@ export function Lobby() {
                 ) : null}
               </div>
 
-              <button
-                type="button"
-                className="btn btn-primary"
-                disabled={busy}
-                onClick={() => {
-                  setActionError(null);
-                  setFinishConfirmOpen(true);
-                }}
-              >
-                Finish Game
-              </button>
+              {!lobby.settings.selfOnlyLock || isHost ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() => {
+                    setActionError(null);
+                    setFinishConfirmOpen(true);
+                  }}
+                >
+                  Finish Game
+                </button>
+              ) : null}
             </div>
           ) : null}
         </section>
@@ -790,7 +800,7 @@ export function Lobby() {
                 type="button"
                 className="btn btn-secondary btn-sm"
                 disabled={busy}
-                onClick={() => void runMutation(() => addRound(lobby.code))}
+                onClick={() => void runMutation(() => addRound(lobby.code, lobby.revision))}
               >
                 + Next {lobby.settings.roundLabel}
               </button>
@@ -873,7 +883,7 @@ export function Lobby() {
             })}
           </div>
 
-          {isActive && lobby.me ? (
+          {isActive && lobby.me && (!lobby.settings.selfOnlyLock || isHost) ? (
             <div className="cards-view-footer">
               <button
                 type="button"
@@ -988,7 +998,7 @@ export function Lobby() {
                 disabled={busy}
                 onClick={() =>
                   void runMutation(
-                    () => finishLobby(lobby.code),
+                    () => finishLobby(lobby.code, lobby.revision),
                     () => setFinishConfirmOpen(false),
                   )
                 }
@@ -1199,7 +1209,9 @@ export function Lobby() {
                               className="btn btn-ghost-danger btn-xs"
                               disabled={busy}
                               onClick={() =>
-                                void runMutation(() => removeColumn(lobby.code, col.id))
+                                void runMutation(() =>
+                                  removeColumn(lobby.code, col.id, lobby.revision),
+                                )
                               }
                             >
                               Remove
@@ -1216,7 +1228,7 @@ export function Lobby() {
                             <span>
                               {m.name} {m.offline ? "(offline)" : m.isHost ? "(host)" : ""}
                             </span>
-                            {isHost || m.isYou ? (
+                            {isHost || (m.isYou && !lobby.settings.selfOnlyLock) ? (
                               <select
                                 value={col.id}
                                 disabled={busy}
@@ -1267,7 +1279,7 @@ export function Lobby() {
                   disabled={busy}
                   onClick={() =>
                     void runMutation(
-                      () => closeLobby(lobby.code),
+                      () => closeLobby(lobby.code, lobby.revision),
                       () => {
                         setManageOpen(false);
                         navigate("/");

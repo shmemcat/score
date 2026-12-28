@@ -90,22 +90,30 @@ export function ScoreEntryModal({
     setExpr((prev) => applyOperatorKey(prev, key));
   }
 
+  function applyQuickDelta(prev: string, delta: number): string {
+    const trimmed = prev.replace(/\s+/g, "");
+    if (!trimmed || trimmed === "+") return String(delta);
+    if (trimmed === "-") return String(delta > 0 ? -delta : delta);
+    if (trimmed.endsWith("+") || trimmed.endsWith("-")) {
+      const op = trimmed.slice(-1);
+      const prefixVal = evaluateScoreExpression(trimmed.slice(0, -1));
+      if (prefixVal !== null) {
+        return String(op === "-" ? prefixVal - Math.abs(delta) : prefixVal + delta);
+      }
+    }
+    const cur = evaluateScoreExpression(trimmed);
+    if (cur === null) return String(delta);
+    return String(cur + delta);
+  }
+
   function addQuickDelta(delta: number) {
     setError(null);
     if (preset === "hand_and_foot") {
       const setter = activeHfField === "base" ? setBaseExpr : setCardExpr;
-      setter((prev) => {
-        const cur = prev.trim() === "" ? 0 : evaluateScoreExpression(prev);
-        if (cur === null) return String(delta);
-        return String(cur + delta);
-      });
+      setter((prev) => applyQuickDelta(prev, delta));
       return;
     }
-    setExpr((prev) => {
-      const cur = prev.trim() === "" ? 0 : evaluateScoreExpression(prev);
-      if (cur === null) return String(delta);
-      return String(cur + delta);
-    });
+    setExpr((prev) => applyQuickDelta(prev, delta));
   }
 
   async function runSave(payload: Record<string, unknown>) {

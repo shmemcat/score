@@ -262,10 +262,17 @@ export async function renameColumn(
   return data.lobby;
 }
 
-export async function removeColumn(ref: string, columnId: string): Promise<LobbyView> {
+export async function removeColumn(
+  ref: string,
+  columnId: string,
+  expectedRevision?: number,
+): Promise<LobbyView> {
   const data = await scoreRequest<{ lobby: LobbyView }>(
     `/lobbies/${encodeURIComponent(ref)}/columns/${encodeURIComponent(columnId)}/remove`,
-    { method: "POST", body: {} },
+    {
+      method: "POST",
+      body: expectedRevision !== undefined ? { expectedRevision } : {},
+    },
   );
   return data.lobby;
 }
@@ -293,18 +300,30 @@ export async function updateLobbySettings(
   return data.lobby;
 }
 
-export async function addRound(ref: string): Promise<LobbyView> {
+export async function addRound(
+  ref: string,
+  expectedRevision?: number,
+): Promise<LobbyView> {
   const data = await scoreRequest<{ lobby: LobbyView }>(
     `/lobbies/${encodeURIComponent(ref)}/rounds`,
-    { method: "POST", body: {} },
+    {
+      method: "POST",
+      body: expectedRevision !== undefined ? { expectedRevision } : {},
+    },
   );
   return data.lobby;
 }
 
-export async function deleteLastRound(ref: string): Promise<LobbyView> {
+export async function deleteLastRound(
+  ref: string,
+  expectedRevision?: number,
+): Promise<LobbyView> {
   const data = await scoreRequest<{ lobby: LobbyView }>(
     `/lobbies/${encodeURIComponent(ref)}/rounds/delete-last`,
-    { method: "POST", body: {} },
+    {
+      method: "POST",
+      body: expectedRevision !== undefined ? { expectedRevision } : {},
+    },
   );
   return data.lobby;
 }
@@ -345,10 +364,16 @@ export async function shootMoon(
   return data.lobby;
 }
 
-export async function finishLobby(ref: string): Promise<LobbyView> {
+export async function finishLobby(
+  ref: string,
+  expectedRevision?: number,
+): Promise<LobbyView> {
   const data = await scoreRequest<{ lobby: LobbyView }>(
     `/lobbies/${encodeURIComponent(ref)}/finish`,
-    { method: "POST", body: {} },
+    {
+      method: "POST",
+      body: expectedRevision !== undefined ? { expectedRevision } : {},
+    },
   );
   return data.lobby;
 }
@@ -361,10 +386,16 @@ export async function leaveLobby(ref: string): Promise<LobbyView> {
   return data.lobby;
 }
 
-export async function closeLobby(ref: string): Promise<LobbyView> {
+export async function closeLobby(
+  ref: string,
+  expectedRevision?: number,
+): Promise<LobbyView> {
   const data = await scoreRequest<{ lobby: LobbyView }>(
     `/lobbies/${encodeURIComponent(ref)}/close`,
-    { method: "POST", body: {} },
+    {
+      method: "POST",
+      body: expectedRevision !== undefined ? { expectedRevision } : {},
+    },
   );
   return data.lobby;
 }

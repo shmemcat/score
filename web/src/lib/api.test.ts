@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { accountLogin, accountLogout, setCsrfToken } from "./api";
+import {
+  accountLogin,
+  accountLogout,
+  addRound,
+  closeLobby,
+  deleteLastRound,
+  finishLobby,
+  removeColumn,
+  setCsrfToken,
+  setRoundScore,
+} from "./api";
 import { getGuestToken } from "./guest";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -83,5 +93,36 @@ describe("getGuestToken length cap", () => {
     const token = getGuestToken();
     expect(token.length).toBeLessThanOrEqual(90);
     expect(token.length).toBeGreaterThanOrEqual(16);
+  });
+});
+
+describe("expectedRevision on structural mutations", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("includes expectedRevision for structural mutations and omits it for setRoundScore", async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(jsonResponse({ lobby: { id: "l1", code: "1234", revision: 8 } }, 200)),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await addRound("1234", 7);
+    await deleteLastRound("1234", 7);
+    await finishLobby("1234", 7);
+    await closeLobby("1234", 7);
+    await removeColumn("1234", "col-2", 7);
+    await setRoundScore("1234", { round: 1, columnId: "col-1", value: 12 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+    for (let i = 0; i < 5; i += 1) {
+      const parsed = JSON.parse((fetchMock.mock.calls[i][1] as RequestInit).body as string);
+      expect(parsed.expectedRevision).toBe(7);
+      expect(typeof parsed.actionId).toBe("string");
+    }
+    const scoreBody = JSON.parse((fetchMock.mock.calls[5][1] as RequestInit).body as string);
+    expect(scoreBody).not.toHaveProperty("expectedRevision");
+    expect(scoreBody.value).toBe(12);
   });
 });
