@@ -11,7 +11,7 @@ import uuid
 from collections import deque
 from datetime import timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from flask import Flask, jsonify, request
 from flask_socketio import ConnectionRefusedError, SocketIO, join_room, leave_room
@@ -321,6 +321,39 @@ def create_app(config=None, *, accounts=None):
                     _close_eio_session(eio_sid)
 
     eio._handle_connect = _capped_eio_handle_connect
+
+    original_eio_handle_request = eio.handle_request
+
+    def _wrapped_eio_handle_request(environ, start_response):
+        started = False
+
+        def _tracking_start_response(status, headers, exc_info=None):
+            nonlocal started
+            started = True
+            if exc_info is None:
+                return start_response(status, headers)
+            return start_response(status, headers, exc_info)
+
+        if environ.get("REQUEST_METHOD") == "GET":
+            query = parse_qs(environ.get("QUERY_STRING", ""))
+            transport = query.get("transport", ["polling"])[0]
+            if transport == "websocket" and not _has_websocket_upgrade_headers(environ):
+                bad = _bad_websocket_request()
+                cors_headers = eio._cors_headers(environ)
+                start_response(bad["status"], bad["headers"] + cors_headers)
+                return [bad["response"]]
+
+        try:
+            return original_eio_handle_request(environ, _tracking_start_response)
+        except WebSocketProtocolError:
+            if started:
+                raise
+            bad = _bad_websocket_request()
+            cors_headers = eio._cors_headers(environ)
+            start_response(bad["status"], bad["headers"] + cors_headers)
+            return [bad["response"]]
+
+    eio.handle_request = _wrapped_eio_handle_request
 
     original_sio_handle_connect = socketio.server._handle_connect
 

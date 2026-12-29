@@ -1199,6 +1199,128 @@ def test_malformed_websocket_upgrade_returns_400_and_never_leaks_eio_sessions(tm
         thread.join(timeout=2)
 
 
+def test_malformed_websocket_upgrade_on_existing_polling_sid_returns_400(tmp_path):
+    import http.client
+    import json
+    import threading
+    import time
+
+    import simple_websocket
+    from werkzeug.serving import make_server
+
+    app = create_app(
+        {
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{(tmp_path / 'ws_upgrade_malformed.sqlite').as_posix()}",
+            "TESTING": True,
+            "ENABLE_COMPACTION": False,
+            "MAX_SOCKET_CONNECTIONS": 2,
+        }
+    )
+    socketio = app.extensions["socketio"]
+    sio = socketio.server
+    eio = sio.eio
+    active_sids = app.extensions["active_sids"]
+
+    polling_path = "/score/socket.io/?EIO=4&transport=polling"
+
+    def raw_request(port: int, method: str, path: str, headers: dict[str, str], body: bytes | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+            data = resp.read()
+            return resp.status, resp_headers, data
+        finally:
+            conn.close()
+
+    def wait_for(predicate, timeout: float = 2.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.02)
+        return predicate()
+
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        # 1. Establish a legitimate Engine.IO polling session and connect /score.
+        status, _hdrs, body = raw_request(port, "GET", polling_path, {})
+        assert status == 200
+        assert body.startswith(b"0")
+        sid = json.loads(body[1:].decode("utf-8"))["sid"]
+        assert sid in eio.sockets
+        assert len(eio.sockets) == 1
+
+        connect_status, _hdrs, _body = raw_request(
+            port,
+            "POST",
+            f"{polling_path}&sid={sid}",
+            {"Content-Type": "text/plain; charset=UTF-8"},
+            body=b"40/score,",
+        )
+        assert connect_status == 200
+        assert len(active_sids) == 1
+
+        # 2. Malformed polling-to-WebSocket upgrades on the existing sid return HTTP 400 (not 500)
+        #    and leave the existing polling session intact without leaking extra Engine.IO sessions.
+        upgrade_path = f"/score/socket.io/?EIO=4&transport=websocket&sid={sid}"
+        for path, headers in (
+            (upgrade_path, {"Upgrade": "websocket", "Connection": "Upgrade"}),
+            (upgrade_path, {"Upgrade": "websocket", "Connection": "keep-alive, Upgrade", "Sec-WebSocket-Version": "13"}),
+            (upgrade_path, {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}),
+            (
+                upgrade_path,
+                {
+                    "Upgrade": "websocket",
+                    "Connection": "Upgrade",
+                    "Sec-WebSocket-Version": "99",
+                    "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+                },
+            ),
+            (upgrade_path, {"Upgrade": "websocket"}),
+            (upgrade_path, {"Upgrade": "websocket", "Connection": "keep-alive"}),
+            (f"{polling_path}&sid={sid}", {"Upgrade": "websocket", "Connection": "Upgrade"}),
+        ):
+            bad_status, bad_headers, _bad_body = raw_request(port, "GET", path, headers)
+            assert bad_status == 400
+            assert bad_headers.get("cache-control") == "no-store"
+            assert bad_headers.get("x-content-type-options") == "nosniff"
+            assert len(eio.sockets) == 1
+            assert sid in eio.sockets
+            assert not eio.sockets[sid].upgraded
+
+        # 3. The existing polling session can still perform a valid WebSocket upgrade afterwards.
+        ws_client = simple_websocket.Client.connect(f"ws://127.0.0.1:{port}{upgrade_path}")
+        try:
+            ws_client.send("2probe")
+            assert ws_client.receive(timeout=2) == "3probe"
+            ws_client.send("5")
+            assert wait_for(lambda: sid in eio.sockets and eio.sockets[sid].upgraded)
+            assert len(eio.sockets) == 1
+            assert len(active_sids) == 1
+        finally:
+            if ws_client.connected:
+                ws_client.close()
+        assert wait_for(lambda: len(eio.sockets) == 0 and len(active_sids) == 0)
+    finally:
+        for sock in list(eio.sockets.values()):
+            try:
+                sock.close(wait=False)
+            except Exception:
+                pass
+        eio.sockets.clear()
+        sio.environ.clear()
+        eio.shutdown()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_self_only_lock_blocks_non_host_team_reassignment(env):
     _app, client, _accounts = env
     create = client.post(
