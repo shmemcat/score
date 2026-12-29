@@ -83,8 +83,9 @@ describe("accountLogin and accountLogout CSRF recovery", () => {
   });
 });
 
-describe("getGuestToken length cap", () => {
+describe("getGuestToken length cap and memory fallback", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     localStorage.clear();
   });
 
@@ -93,6 +94,37 @@ describe("getGuestToken length cap", () => {
     const token = getGuestToken();
     expect(token.length).toBeLessThanOrEqual(90);
     expect(token.length).toBeGreaterThanOrEqual(16);
+  });
+
+  it("caches a stable in-memory guest token when localStorage.getItem throws", async () => {
+    vi.resetModules();
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("Access denied", "SecurityError");
+    });
+
+    const { getGuestToken: freshGetGuestToken } = await import("./guest");
+    const first = freshGetGuestToken();
+    const second = freshGetGuestToken();
+    const third = freshGetGuestToken();
+
+    expect(first).toMatch(/^[A-Za-z0-9_-]{16,90}$/);
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+  });
+
+  it("caches a stable in-memory guest token when localStorage.setItem throws", async () => {
+    vi.resetModules();
+    vi.spyOn(Storage.prototype, "getItem").mockReturnValue(null);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    });
+
+    const { getGuestToken: freshGetGuestToken } = await import("./guest");
+    const first = freshGetGuestToken();
+    const second = freshGetGuestToken();
+
+    expect(first).toMatch(/^[A-Za-z0-9_-]{16,90}$/);
+    expect(second).toBe(first);
   });
 });
 

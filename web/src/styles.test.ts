@@ -26,4 +26,15 @@ describe("responsive mobile layout rules in styles.css", () => {
     expect(css).toMatch(/\.nav-account\s*\{[^}]*min-width:\s*0/);
     expect(css).toMatch(/\.nav-account\s*>\s*span:last-child\s*\{[^}]*text-overflow:\s*ellipsis/);
   });
+
+  it("wraps modal action rows and constrains manage column names to avoid 320px-360px overflow", () => {
+    expect(css).toMatch(/\.modal-actions\s*\{[^}]*flex-wrap:\s*wrap/);
+    expect(css).toMatch(/\.manage-col-row\s*\{[^}]*flex-wrap:\s*wrap/);
+    expect(css).toMatch(/\.manage-col-btns\s*\{[^}]*flex-wrap:\s*wrap/);
+    expect(css).toMatch(/\.manage-danger-zone\s*\{[^}]*flex-wrap:\s*wrap/);
+    expect(css).toMatch(/\.manage-col-row\s*>\s*div:first-child\s*\{[^}]*min-width:\s*0/);
+    expect(css).toMatch(
+      /\.manage-col-row\s*>\s*div:first-child\s+strong\s*\{[^}]*min-width:\s*0[^}]*text-overflow:\s*ellipsis/,
+    );
+  });
 });

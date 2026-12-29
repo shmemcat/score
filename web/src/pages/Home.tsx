@@ -411,7 +411,7 @@ export function Home() {
                 <span>Your display name</span>
                 <input
                   type="text"
-                  maxLength={32}
+                  maxLength={64}
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="e.g. Emily"
@@ -523,7 +523,7 @@ export function Home() {
                   <div key={idx} className="team-draft-row">
                     <input
                       type="text"
-                      maxLength={32}
+                      maxLength={64}
                       value={tName}
                       onChange={(e) => {
                         const next = [...teamNames];
@@ -563,7 +563,7 @@ export function Home() {
               <div className="inline-add-row">
                 <input
                   type="text"
-                  maxLength={32}
+                  maxLength={64}
                   value={extraPlayerInput}
                   onChange={(e) => setExtraPlayerInput(e.target.value)}
                   onKeyDown={(e) => {

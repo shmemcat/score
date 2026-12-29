@@ -1,5 +1,8 @@
 const TOKEN_KEY = "score_guest_token";
 const NAME_KEY = "score_display_name";
+const GUEST_TOKEN_RE = /^[A-Za-z0-9_-]{16,90}$/;
+
+let memoryGuestToken: string | null = null;
 
 function generateRandomToken(): string {
   const bytes = new Uint8Array(24);
@@ -16,14 +19,19 @@ function generateRandomToken(): string {
 export function getGuestToken(): string {
   try {
     const existing = localStorage.getItem(TOKEN_KEY);
-    if (existing && /^[A-Za-z0-9_-]{16,90}$/.test(existing)) {
+    if (existing && GUEST_TOKEN_RE.test(existing)) {
+      memoryGuestToken = existing;
       return existing;
     }
     const fresh = generateRandomToken();
     localStorage.setItem(TOKEN_KEY, fresh);
+    memoryGuestToken = fresh;
     return fresh;
   } catch {
-    return generateRandomToken();
+    if (!memoryGuestToken || !GUEST_TOKEN_RE.test(memoryGuestToken)) {
+      memoryGuestToken = generateRandomToken();
+    }
+    return memoryGuestToken;
   }
 }
 

@@ -17,7 +17,7 @@ from .presets import (
 from .time_utils import iso_utc, utcnow
 
 RNG = secrets.SystemRandom()
-MAX_NAME_LEN = 32
+MAX_NAME_LEN = 64
 MAX_COLUMNS = 16
 MAX_MEMBERS = 32
 MAX_ROUNDS = 200
@@ -244,6 +244,9 @@ def join_lobby(
     if existing is not None:
         return existing
 
+    if new_team_name and str(new_team_name).strip():
+        raise PermissionError("Only the lobby host can create a new team.")
+
     cleaned = clean_name(name, label="Display name")
     now = iso_utc(utcnow())
 
@@ -279,33 +282,20 @@ def join_lobby(
     }
 
     if payload["settings"]["scoringMode"] == "teams":
-        if new_team_name and str(new_team_name).strip():
-            if len(payload["columns"]) >= MAX_COLUMNS:
-                raise ValueError(f"At most {MAX_COLUMNS} teams are allowed.")
-            team_title = clean_name(new_team_name, label="Team name")
-            payload["columns"].append(
-                {
-                    "id": new_id(),
-                    "name": team_title,
-                    "color": _next_color(payload["columns"]),
-                    "memberIds": [member_id],
-                }
-            )
-        else:
-            target_team = find_column(payload, team_id) if team_id else None
-            if target_team is None:
-                # Pick the team with the fewest members
-                if not payload["columns"]:
-                    payload["columns"].append(
-                        {
-                            "id": new_id(),
-                            "name": "Team 1",
-                            "color": _next_color(payload["columns"]),
-                            "memberIds": [],
-                        }
-                    )
-                target_team = min(payload["columns"], key=lambda col: len(col["memberIds"]))
-            target_team["memberIds"].append(member_id)
+        target_team = find_column(payload, team_id) if team_id else None
+        if target_team is None:
+            # Pick the team with the fewest members
+            if not payload["columns"]:
+                payload["columns"].append(
+                    {
+                        "id": new_id(),
+                        "name": "Team 1",
+                        "color": _next_color(payload["columns"]),
+                        "memberIds": [],
+                    }
+                )
+            target_team = min(payload["columns"], key=lambda col: len(col["memberIds"]))
+        target_team["memberIds"].append(member_id)
     else:
         if len(payload["columns"]) >= MAX_COLUMNS:
             raise ValueError(f"At most {MAX_COLUMNS} players are allowed.")

@@ -1525,3 +1525,151 @@ def test_explicit_json_null_display_name_and_bespoke_title_rejected(env):
         headers=g_headers,
     )
     assert score_null_col.status_code == 400
+
+
+def test_signed_in_64_char_username_can_create_and_join_lobbies(env):
+    _app, client, accounts = env
+    username_64 = "a" * 64
+    username_33 = "b" * 33
+    accounts.register("long64", AccountIdentity(10, username_64, "cat", True))
+    accounts.register("long33", AccountIdentity(11, username_33, "dog", True))
+
+    created = client.post(
+        "/api/score/lobbies",
+        json={"preset": "hearts"},
+        headers=account_headers("long64"),
+    )
+    assert created.status_code == 201
+    lobby = created.get_json()["lobby"]
+    assert lobby["me"]["name"] == username_64
+    assert lobby["columns"][0]["name"] == username_64
+
+    joined = client.post(
+        f"/api/score/lobbies/{lobby['code']}/join",
+        json={},
+        headers=account_headers("long33"),
+    )
+    assert joined.status_code == 200
+    joined_lobby = joined.get_json()["lobby"]
+    assert joined_lobby["me"]["name"] == username_33
+    assert joined_lobby["columns"][1]["name"] == username_33
+
+    # Names over 64 characters are still rejected
+    too_long = client.post(
+        "/api/score/lobbies",
+        json={"preset": "hearts", "displayName": "c" * 65},
+        headers=guest_headers("guest_too_long_name_12345"),
+    )
+    assert too_long.status_code == 400
+    assert "64 characters or fewer" in too_long.get_json()["error"]
+
+
+def test_production_cors_origins_do_not_inherit_localhost_defaults(tmp_path, monkeypatch):
+    from score_server.application import _allowed_origins_set
+
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    prod_app = create_app(
+        {
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{(tmp_path / 'prod_cors.sqlite').as_posix()}",
+            "TESTING": True,
+            "ENABLE_COMPACTION": False,
+            "SCORE_PUBLIC_URL": "https://score.shmem.dev",
+            "CARDS_PUBLIC_URL": "https://cards.shmem.dev",
+        }
+    )
+    allowed = _allowed_origins_set(prod_app)
+    assert allowed == {"https://score.shmem.dev", "https://cards.shmem.dev"}
+    assert "http://localhost:3000" not in allowed
+    assert "http://localhost:3006" not in allowed
+
+    eio_origins = prod_app.extensions["socketio"].server.eio.cors_allowed_origins
+    assert "http://localhost:3000" not in eio_origins
+    assert "http://localhost:3006" not in eio_origins
+
+    prod_client = prod_app.test_client()
+    for bad_origin in ("http://localhost:3000", "http://localhost:3006"):
+        blocked = prod_client.post(
+            "/api/score/lobbies",
+            json={"preset": "hearts", "displayName": "Guest"},
+            headers={**guest_headers("guest_prod_origin_123456"), "Origin": bad_origin},
+        )
+        assert blocked.status_code == 403
+        assert blocked.get_json()["code"] == "ORIGIN_INVALID"
+
+    allowed_res = prod_client.post(
+        "/api/score/lobbies",
+        json={"preset": "hearts", "displayName": "Guest"},
+        headers={**guest_headers("guest_prod_origin_123456"), "Origin": "https://score.shmem.dev"},
+    )
+    assert allowed_res.status_code == 201
+
+    # Local dev defaults still permit localhost origins
+    local_app = create_app(
+        {
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{(tmp_path / 'local_cors.sqlite').as_posix()}",
+            "TESTING": True,
+            "ENABLE_COMPACTION": False,
+        }
+    )
+    local_allowed = _allowed_origins_set(local_app)
+    assert "http://localhost:3000" in local_allowed
+    assert "http://localhost:3006" in local_allowed
+
+
+def test_join_lobby_rejects_new_team_name_from_non_hosts(env):
+    _app, client, _accounts = env
+    for self_only_lock in (True, False):
+        created = client.post(
+            "/api/score/lobbies",
+            json={
+                "preset": "hand_and_foot",
+                "scoringMode": "teams",
+                "teams": ["Us", "Them"],
+                "selfOnlyLock": self_only_lock,
+            },
+            headers=account_headers("alice"),
+        )
+        assert created.status_code == 201
+        lobby = created.get_json()["lobby"]
+        code = lobby["code"]
+        them_id = lobby["columns"][1]["id"]
+
+        # Non-host guest cannot create a new team during join
+        guest_blocked = client.post(
+            f"/api/score/lobbies/{code}/join",
+            json={"displayName": "RogueGuest", "newTeamName": "Rogue Team"},
+            headers=guest_headers(f"guest_rogue_team_{int(self_only_lock)}_123456"),
+        )
+        assert guest_blocked.status_code == 403
+        assert guest_blocked.get_json()["code"] == "FORBIDDEN"
+
+        # Non-host signed-in user cannot create a new team during join
+        bob_blocked = client.post(
+            f"/api/score/lobbies/{code}/join",
+            json={"newTeamName": "Bob Rogue Team"},
+            headers=account_headers("bob"),
+        )
+        assert bob_blocked.status_code == 403
+        assert bob_blocked.get_json()["code"] == "FORBIDDEN"
+
+        # Lobby columns remain unchanged
+        state = client.get(f"/api/score/lobbies/{code}", headers=account_headers("alice")).get_json()["lobby"]
+        assert [c["name"] for c in state["columns"]] == ["Us", "Them"]
+
+        # Normal join onto an existing team still succeeds
+        bob_join = client.post(
+            f"/api/score/lobbies/{code}/join",
+            json={"teamId": them_id},
+            headers=account_headers("bob"),
+        )
+        assert bob_join.status_code == 200
+        assert [c["name"] for c in bob_join.get_json()["lobby"]["columns"]] == ["Us", "Them"]
+
+        # Host can still create teams via add_team
+        host_add = client.post(
+            f"/api/score/lobbies/{code}/teams",
+            json={"name": "Third Team"},
+            headers=account_headers("alice"),
+        )
+        assert host_add.status_code == 200
+        assert [c["name"] for c in host_add.get_json()["lobby"]["columns"]] == ["Us", "Them", "Third Team"]

@@ -110,10 +110,7 @@ def create_app(config=None, *, accounts=None):
         TRUSTED_PROXY_HOPS=int(os.environ.get("TRUSTED_PROXY_HOPS", "0")),
         SCORE_PUBLIC_URL=os.environ.get("SCORE_PUBLIC_URL", "http://localhost:3006"),
         CARDS_PUBLIC_URL=os.environ.get("CARDS_PUBLIC_URL", "http://localhost:3000"),
-        CORS_ORIGINS=os.environ.get(
-            "CORS_ORIGINS",
-            "http://localhost:3000,http://localhost:3006",
-        ),
+        CORS_ORIGINS=os.environ.get("CORS_ORIGINS", ""),
         CARDS_COOKIE_NAME=os.environ.get("CARDS_COOKIE_NAME", ""),
         CARDS_ACCOUNTS_URL=os.environ.get("CARDS_ACCOUNTS_URL", ""),
         CARDS_SERVICE_ID=os.environ.get("CARDS_SERVICE_ID", "score-game"),

@@ -462,7 +462,7 @@ export function Lobby() {
                 <span>Your name</span>
                 <input
                   type="text"
-                  maxLength={32}
+                  maxLength={64}
                   value={joinName}
                   onChange={(e) => setJoinName(e.target.value)}
                   placeholder="Enter your name"
@@ -1097,7 +1097,7 @@ export function Lobby() {
                 >
                   <input
                     type="text"
-                    maxLength={32}
+                    maxLength={64}
                     placeholder="Player name"
                     value={newOfflineName}
                     onChange={(e) => setNewOfflineName(e.target.value)}
@@ -1138,7 +1138,7 @@ export function Lobby() {
                 >
                   <input
                     type="text"
-                    maxLength={32}
+                    maxLength={64}
                     placeholder="Team name"
                     value={newTeamName}
                     onChange={(e) => setNewTeamName(e.target.value)}
@@ -1169,7 +1169,7 @@ export function Lobby() {
                       >
                         <input
                           type="text"
-                          maxLength={32}
+                          maxLength={64}
                           value={renameDraft}
                           onChange={(e) => setRenameDraft(e.target.value)}
                           autoFocus
